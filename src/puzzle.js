@@ -50,6 +50,7 @@ export class PuzzleRun {
 
   /** Position just before the opponent's setup move (for the intro animation). */
   fenBeforeSetup() {
+    if (this.data.puzzle.fenBefore) return this.data.puzzle.fenBefore;
     const pgn = (this.data.game && this.data.game.pgn || '').trim();
     if (!pgn) return null;
     const moves = pgn.split(/\s+/);

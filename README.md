@@ -4,6 +4,13 @@ A daily, time-boxed Lichess puzzle trainer that works on phone and laptop.
 
 **Live:** https://orenlivne.github.io/tactics-ladder/ (add it to your home screen: Share → *Add to Home Screen* on iPhone, ⋮ → *Install app* on Android/Chrome).
 
+## Where the puzzles come from
+
+* **Logged out:** a bundled pool of about 6,400 puzzles sampled from the [Lichess puzzle database](https://database.lichess.org/#puzzles) (CC0): well-rated, popular puzzles, up to 80 per 100-point rating band for each length. The app makes no calls to Lichess's puzzle API, which rate-limits anonymous use per IP address. The pool also works offline.
+* **Logged in:** the Lichess API, which gives puzzles you've never seen, set to your rating. If the API fails or rate-limits, the app switches to the pool for 15 minutes without interrupting your session.
+
+Rebuild the pool with `zstd -dc lichess_db_puzzle.csv.zst | python3 scripts/build_pool.py pool`.
+
 ## How a session works
 
 1. Pick how long you have: **Short 5 min**, **Medium 12 min**, **Long 25 min**, or any length from 3 to 60 minutes.

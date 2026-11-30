@@ -12,6 +12,7 @@ import { makeStore, memoryStorage } from './store.js';
 import { appRecord } from './history.js';
 import { classifyMiss } from './motifs.js';
 import { renderInsights } from './insightsView.js';
+import { poolPuzzle, loadPool, decodeRow } from './pool.js';
 
 let storage;
 try {
@@ -387,17 +388,49 @@ function moveStatus() {
     <a class="lichesslink" href="${lichess.puzzleLink(run.id)}" target="_blank" rel="noopener">#${esc(run.id)}</a>`);
 }
 
+// Puzzle source: the Lichess API only when logged in (unseen puzzles, your
+// rating, per-account limits). Logged out, or if the API fails / rate-limits,
+// use the bundled offline pool - the app never stalls on Lichess.
+const COOLDOWN_KEY = 'tactics-ladder:apiCooldown';
+const COOLDOWN_MS = 15 * 60 * 1000;
+
+function apiAvailable() {
+  return !!S.auth && Date.now() > Number(storage.getItem(COOLDOWN_KEY) || 0);
+}
+
+function seenIds() {
+  const seen = new Set(store.loadLog().map((r) => r.id));
+  for (const r of S.session?.results || []) seen.add(r.puzzleId);
+  return seen;
+}
+
 async function fetchPuzzle(step) {
   const fixture = DEBUG && new URLSearchParams(location.search).get('fixture');
   if (fixture) return (await fetch(`src/fixtures/${encodeURIComponent(step.category === 'oneMove' ? fixture : step.category)}.json`)).json();
   const token = S.auth?.token;
-  if (step.kind === 'review') return lichess.fetchPuzzleById(step.id, token);
-  const seen = new Set(S.session.results.map((r) => r.puzzleId));
-  for (let i = 0; i < 3; i++) {
-    const data = await lichess.fetchNextPuzzle(step.category, step.difficulty, token);
-    if (!seen.has(data.puzzle.id)) return data;
+  if (step.kind === 'review') {
+    try {
+      return await lichess.fetchPuzzleById(step.id, token);
+    } catch (e) {
+      const rows = await loadPool(step.category);
+      const row = rows.find((r) => r[0] === step.id);
+      if (row) return decodeRow(row);
+      throw e;
+    }
   }
-  throw new Error('Lichess kept returning puzzles you already did - try again');
+  const seen = seenIds();
+  if (apiAvailable()) {
+    try {
+      for (let i = 0; i < 3; i++) {
+        const data = await lichess.fetchNextPuzzle(step.category, step.difficulty, token);
+        if (!seen.has(data.puzzle.id)) return data;
+      }
+    } catch (e) {
+      console.warn('Lichess API unavailable, using offline puzzles', e);
+      storage.setItem(COOLDOWN_KEY, String(Date.now() + COOLDOWN_MS));
+    }
+  }
+  return poolPuzzle(step.category, step.difficulty, S.auth?.puzzleRating || 1500, seen);
 }
 
 async function loadNext() {
