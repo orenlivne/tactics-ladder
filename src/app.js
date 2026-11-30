@@ -1,0 +1,598 @@
+// UI glue: home screen, training loop with a chessground board, summary.
+
+import { Chessground } from 'chessground';
+import {
+  CATEGORIES, LEVELS, LEVEL_LABELS, TIME_PRESETS, categoryByKey,
+  applyResult, nextStep, maxReviews, dayStreak, localDate, summarizeSession, initialState,
+} from './ladder.js';
+import { scheduleMiss, recordReview, dueReviews } from './review.js';
+import { PuzzleRun } from './puzzle.js';
+import * as lichess from './lichess.js';
+import { makeStore, memoryStorage } from './store.js';
+
+let storage;
+try {
+  localStorage.setItem('tl:probe', '1');
+  localStorage.removeItem('tl:probe');
+  storage = localStorage;
+} catch {
+  storage = memoryStorage();
+}
+const store = makeStore(storage);
+
+const app = document.getElementById('app');
+const DEBUG = new URLSearchParams(location.search).has('debug');
+
+const S = {
+  state: store.loadState(),
+  settings: store.loadSettings(),
+  auth: store.loadAuth(), // {token, username}
+  session: null,
+  levelsBefore: null,
+  run: null,
+  cg: null,
+  t0: 0,
+  timer: null,
+  busy: false,
+  awaitingNext: false,
+};
+
+// ---------------------------------------------------------------- helpers
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const levelColor = (l) => `var(--l${l})`;
+const fmtClock = (sec) => {
+  const s = Math.max(0, Math.ceil(Math.abs(sec)));
+  return `${sec < 0 ? '+' : ''}${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+const levels = () => Object.fromEntries(CATEGORIES.map((c) => [c.key, S.state.cats[c.key].level]));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function saveState() {
+  store.saveState(S.state);
+}
+
+function toast(text, kind = '') {
+  const t = document.createElement('div');
+  t.className = `toast ${kind}`;
+  t.textContent = text;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 2500);
+}
+
+function stopTimer() {
+  if (S.timer) clearInterval(S.timer);
+  S.timer = null;
+}
+
+// ---------------------------------------------------------------- auth
+
+function redirectUri() {
+  return location.origin + location.pathname;
+}
+
+async function login() {
+  const verifier = lichess.randomString(48);
+  const state = lichess.randomString(16);
+  store.savePkce({ verifier, state });
+  const challenge = await lichess.codeChallenge(verifier);
+  location.href = lichess.authorizeUrl({ redirectUri: redirectUri(), challenge, state });
+}
+
+async function finishLoginIfReturning() {
+  const q = new URLSearchParams(location.search);
+  if (!q.has('code') && !q.has('error')) return;
+  const pkce = store.loadPkce();
+  const clean = () => history.replaceState(null, '', redirectUri() + (DEBUG ? '?debug' : ''));
+  if (q.has('error')) {
+    clean();
+    toast('Lichess login was cancelled');
+    return;
+  }
+  if (!pkce || pkce.state !== q.get('state')) {
+    clean();
+    toast('Login failed (state mismatch) - try again', 'down');
+    return;
+  }
+  try {
+    const token = await lichess.exchangeCode({ code: q.get('code'), verifier: pkce.verifier, redirectUri: redirectUri() });
+    const acct = await lichess.fetchAccount(token);
+    S.auth = { token, username: acct.username, puzzleRating: acct.perfs?.puzzle?.rating ?? null };
+    store.saveAuth(S.auth);
+    toast(`Logged in as ${acct.username}`, 'up');
+  } catch (e) {
+    toast(`Login failed: ${e.message}`, 'down');
+  } finally {
+    store.savePkce(null);
+    clean();
+  }
+}
+
+async function refreshAccount() {
+  if (!S.auth) return;
+  try {
+    const acct = await lichess.fetchAccount(S.auth.token);
+    S.auth = { ...S.auth, username: acct.username, puzzleRating: acct.perfs?.puzzle?.rating ?? null };
+    store.saveAuth(S.auth);
+  } catch (e) {
+    if (/ 401 /.test(e.message)) {
+      S.auth = null;
+      store.saveAuth(null);
+    }
+  }
+}
+
+async function logout() {
+  const tok = S.auth?.token;
+  S.auth = null;
+  store.saveAuth(null);
+  renderHome();
+  try { await lichess.revokeToken(tok); } catch { /* ignore */ }
+}
+
+// ---------------------------------------------------------------- home
+
+function ladderHtml() {
+  return CATEGORIES.map((c) => {
+    const st = S.state.cats[c.key];
+    const rungs = LEVELS.map((_, l) => {
+      const cls = l === st.level ? 'cur' : l < st.level ? 'below' : '';
+      const best = l === st.best && l !== st.level ? ' best' : '';
+      return `<div class="rung ${cls}${best}" style="--c:${levelColor(l)}">${l === st.level ? LEVEL_LABELS[l] : ''}</div>`;
+    }).join('');
+    const pips = `<span class="pips" title="solves in a row toward the next level">${[0, 1].map((i) => `<i class="pip ${i < st.streak ? 'on' : ''}"></i>`).join('')}</span>`;
+    const acc = st.attempts ? `${Math.round((100 * st.solved) / st.attempts)}%` : '–';
+    return `<div class="rungcol"><div class="name">${c.label}</div><div class="rungs">${rungs}</div>
+      <div class="meta">${pips} · ${acc}</div></div>`;
+  }).join('');
+}
+
+function historyHtml() {
+  const ss = S.state.sessions.slice(-7).reverse();
+  if (!ss.length) return `<p class="empty">No sessions yet. Your first one sets the baseline.</p>`;
+  return `<ul class="hist">${ss.map((s) => {
+    const d = new Date(s.startedAt);
+    const when = d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+    const pct = s.attempts ? Math.round((100 * s.solved) / s.attempts) : 0;
+    const reach = CATEGORIES.filter((c) => s.byCat[c.key]?.attempts).length;
+    return `<li><span class="when">${esc(when)}</span><span class="bar"><i style="width:${pct}%"></i></span>
+      <span class="score">${s.solved}/${s.attempts}</span><span class="when" style="min-width:0">${s.minutes}m · ${reach}/4</span></li>`;
+  }).join('')}</ul>`;
+}
+
+function planText(minutes) {
+  const due = dueReviews(S.state.reviews, Date.now()).length;
+  const rv = Math.min(due, maxReviews(minutes));
+  const est = CATEGORIES.map((c) => S.state.cats[c.key].estSec);
+  const totalW = CATEGORIES.reduce((a, c) => a + c.weight, 0);
+  const n = CATEGORIES.map((c, i) => Math.max(1, Math.round(((minutes * 60 * c.weight) / totalW) / est[i])));
+  return `≈ ${n.join(' · ')} puzzles of 1 · 2 · 3 · 4+ moves${rv ? ` · ${rv} review${rv > 1 ? 's' : ''} first` : ''}`;
+}
+
+function renderHome() {
+  stopTimer();
+  S.cg?.destroy?.();
+  S.cg = null;
+  const now = Date.now();
+  const streak = dayStreak(S.state.sessions, now);
+  const doneToday = S.state.sessions.some((s) => localDate(s.startedAt) === localDate(now));
+  const totalSolved = CATEGORIES.reduce((a, c) => a + S.state.cats[c.key].solved, 0);
+  const mins = S.settings.minutes;
+  const active = store.loadActive();
+  const canResume = active && (now - active.startedAt) / 1000 < active.budgetSec;
+  const hour = new Date().getHours();
+  const greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+  const name = S.auth?.username ? `, ${esc(S.auth.username)}` : '';
+
+  app.innerHTML = `
+    <header class="top">
+      <div class="brand"><div class="brand-mark">♞</div>Tactics Ladder</div>
+      <div class="spacer"></div>
+      ${S.auth
+        ? `<button class="chip" id="acct" title="Log out"><span class="dot"></span>${esc(S.auth.username)}${S.auth.puzzleRating ? ` · ${S.auth.puzzleRating}` : ''}</button>`
+        : `<button class="chip primary" id="login">Log in<span class="wide"> with Lichess</span></button>`}
+    </header>
+
+    <section class="card">
+      <div class="hello">
+        <div>
+          <h1>${greet}${name}.</h1>
+          <div class="sub" style="margin:6px 0 0">${doneToday ? '<span class="done-today">✓ Done today</span> — another round never hurts.' : 'How much time do you have today?'}</div>
+        </div>
+        <div class="stats">
+          <div class="stat"><b>${streak}</b><span>day streak</span></div>
+          <div class="stat"><b>${totalSolved}</b><span>solved</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Time</h2>
+      <p class="sub">Puzzles go 1 → 2 → 3 → 4+ moves; longer ones get more of the clock.</p>
+      <div class="times">
+        ${TIME_PRESETS.map((p) => `<button class="time ${p.minutes === mins ? 'on' : ''}" data-min="${p.minutes}"><b>${p.minutes}<small> min</small></b><span>${p.label}</span></button>`).join('')}
+      </div>
+      <label class="custom">Custom
+        <input type="range" id="mins" min="3" max="60" step="1" value="${mins}" />
+        <output id="minsOut">${mins} min</output>
+      </label>
+      <button class="go" id="start">Start ${mins}-minute session</button>
+      <div class="plan" id="plan">${planText(mins)}</div>
+      ${canResume ? `<button class="secondary" id="resume">Resume unfinished session</button>` : ''}
+    </section>
+
+    <section class="card">
+      <h2>Your ladder</h2>
+      <p class="sub">Two in a row → up a level. A miss → down one. Levels are relative to ${S.auth ? 'your Lichess puzzle rating' : 'a 1500 rating (log in to use yours)'}.</p>
+      <div class="ladder">${ladderHtml()}</div>
+      <div class="legend">★ best level reached · dots = solves in a row · % = all-time accuracy</div>
+    </section>
+
+    <section class="card">
+      <h2>Recent sessions</h2>
+      ${historyHtml()}
+      <div class="sub" style="margin:12px 0 0">${S.state.reviews.length ? `${S.state.reviews.length} missed puzzle${S.state.reviews.length > 1 ? 's' : ''} in the review queue (${dueReviews(S.state.reviews, now).length} due).` : 'Missed puzzles come back for review after 1, 3, 7 and 21 days.'}</div>
+      ${S.auth ? `<label class="toggle"><input type="checkbox" id="sync" ${S.settings.syncToLichess ? 'checked' : ''}/> Count results on Lichess (rated, updates your puzzle rating & history)</label>` : ''}
+    </section>
+
+    <footer class="foot">
+      <span>Puzzles from <a href="https://lichess.org/training/themes" target="_blank" rel="noopener">lichess.org</a></span>
+      <button id="reset">Reset ladder</button>
+    </footer>`;
+
+  const setMins = (m) => {
+    S.settings.minutes = m;
+    store.saveSettings(S.settings);
+    app.querySelectorAll('.time').forEach((b) => b.classList.toggle('on', +b.dataset.min === m));
+    app.querySelector('#mins').value = m;
+    app.querySelector('#minsOut').textContent = `${m} min`;
+    app.querySelector('#start').textContent = `Start ${m}-minute session`;
+    app.querySelector('#plan').textContent = planText(m);
+  };
+  app.querySelectorAll('.time').forEach((b) => b.addEventListener('click', () => setMins(+b.dataset.min)));
+  app.querySelector('#mins').addEventListener('input', (e) => setMins(+e.target.value));
+  app.querySelector('#start').addEventListener('click', () => startSession(S.settings.minutes));
+  app.querySelector('#resume')?.addEventListener('click', () => resumeSession(active));
+  app.querySelector('#login')?.addEventListener('click', login);
+  app.querySelector('#acct')?.addEventListener('click', () => {
+    if (confirm(`Log out of Lichess (${S.auth.username})?`)) logout();
+  });
+  app.querySelector('#sync')?.addEventListener('change', (e) => {
+    S.settings.syncToLichess = e.target.checked;
+    store.saveSettings(S.settings);
+  });
+  app.querySelector('#reset').addEventListener('click', () => {
+    if (confirm('Reset all levels, history and the review queue on this device?')) {
+      S.state = initialState();
+      saveState();
+      store.saveActive(null);
+      renderHome();
+    }
+  });
+}
+
+// ---------------------------------------------------------------- session
+
+function startSession(minutes) {
+  const now = Date.now();
+  const reviewQueue = dueReviews(S.state.reviews, now)
+    .slice(0, maxReviews(minutes))
+    .map(({ id, category }) => ({ id, category }));
+  S.session = { startedAt: now, budgetSec: minutes * 60, minutes, catIndex: 0, results: [], reviewQueue, levelsBefore: levels() };
+  store.saveActive(S.session);
+  renderTrain();
+  loadNext();
+}
+
+function resumeSession(active) {
+  S.session = active;
+  renderTrain();
+  loadNext();
+}
+
+function renderTrain() {
+  app.innerHTML = `
+    <div class="train">
+      <div class="trainbar">
+        <button class="iconbtn" id="quit" title="End session">✕</button>
+        <div class="clock" id="clock">--:--</div>
+        <div class="dots" id="dots"></div>
+      </div>
+      <div class="what" id="what"></div>
+      <div class="boardwrap" id="bw"><div id="board" class="cg-wrap"></div><div class="loading" id="loading">Fetching puzzle…</div></div>
+      <div class="status" id="status"><div class="msg">…</div></div>
+    </div>`;
+  app.querySelector('#quit').addEventListener('click', () => {
+    if (!S.session.results.length || confirm('End the session now?')) finishSession();
+  });
+  S.cg = Chessground(app.querySelector('#board'), {
+    coordinates: true,
+    animation: { enabled: true, duration: 220 },
+    highlight: { lastMove: true, check: true },
+    movable: { free: false, showDests: true, events: { after: onUserMove } },
+    premovable: { enabled: false },
+    draggable: { enabled: true, showGhost: true },
+    drawable: { enabled: true },
+  });
+  stopTimer();
+  S.timer = setInterval(tick, 250);
+  tick();
+  renderDots();
+}
+
+function remainingSec() {
+  return S.session.budgetSec - (Date.now() - S.session.startedAt) / 1000;
+}
+
+function tick() {
+  const el = app.querySelector('#clock');
+  if (!el || !S.session) return;
+  const rem = remainingSec();
+  el.textContent = fmtClock(rem);
+  el.classList.toggle('low', rem > 0 && rem < 60);
+  el.classList.toggle('over', rem <= 0);
+}
+
+function renderDots() {
+  const el = app.querySelector('#dots');
+  if (!el) return;
+  el.innerHTML = S.session.results.map((r) => `<i class="${r.solved ? 'ok' : 'no'} ${r.review ? 'rv' : ''}" title="${esc(r.puzzleId)}"></i>`).join('');
+}
+
+function renderWhat(step, run) {
+  const cat = categoryByKey(step.category);
+  const isReview = step.kind === 'review';
+  const lvl = S.state.cats[step.category].level;
+  const steps = Array.from({ length: run.playerMoves }, (_, i) => `<i class="${i < Math.floor(run.ply / 2) ? 'done' : ''}"></i>`).join('');
+  app.querySelector('#what').innerHTML = `
+    <span class="tag">${cat.label}</span>
+    ${isReview ? '<span class="tag rv">Review</span>' : `<span class="tag lvl" style="--c:${levelColor(lvl)}">${LEVEL_LABELS[lvl]}</span>`}
+    <span class="stepper" title="your moves in this puzzle">${steps}</span>
+    <span class="rating">★ ${run.rating}</span>`;
+}
+
+function setStatus(html, kind = '') {
+  const el = app.querySelector('#status');
+  el.className = `status ${kind}`;
+  el.innerHTML = html;
+  return el;
+}
+
+function moveStatus() {
+  const run = S.run;
+  const over = remainingSec() <= 0 ? '<small>Time’s up — finish this one.</small>' : '';
+  setStatus(`<span class="turn ${run.color}"></span><div class="msg">${run.ply === 0 ? `Find the best move for ${run.color}` : 'Keep going…'}${over || `<small>${run.playerMoves === 1 ? 'One move.' : `${run.playerMoves} moves deep.`} Tap or drag a piece.</small>`}</div>
+    <a class="lichesslink" href="${lichess.puzzleLink(run.id)}" target="_blank" rel="noopener">#${esc(run.id)}</a>`);
+}
+
+async function fetchPuzzle(step) {
+  const token = S.auth?.token;
+  if (step.kind === 'review') return lichess.fetchPuzzleById(step.id, token);
+  const seen = new Set(S.session.results.map((r) => r.puzzleId));
+  for (let i = 0; i < 3; i++) {
+    const data = await lichess.fetchNextPuzzle(step.category, step.difficulty, token);
+    if (!seen.has(data.puzzle.id)) return data;
+  }
+  throw new Error('Lichess kept returning puzzles you already did - try again');
+}
+
+async function loadNext() {
+  if (S.busy) return;
+  S.busy = true;
+  S.awaitingNext = false;
+  try {
+    const step = nextStep(S.session, S.state, Date.now());
+    if (step.kind === 'done') {
+      finishSession();
+      return;
+    }
+    S.session.catIndex = step.catIndex ?? S.session.catIndex;
+    app.querySelector('#loading').style.display = 'grid';
+    let data;
+    try {
+      data = await fetchPuzzle(step);
+    } catch (e) {
+      setStatus(`<div class="msg">Couldn’t load a puzzle<small>${esc(e.message)}</small></div><button class="btn primary" id="retry">Retry</button>`, 'no');
+      app.querySelector('#retry').addEventListener('click', () => loadNext());
+      return;
+    }
+    if (!S.session) return; // ended while loading
+    S.step = step;
+    S.run = new PuzzleRun(data);
+    app.querySelector('#loading').style.display = 'none';
+    renderWhat(step, S.run);
+    const run = S.run;
+    const before = run.fenBeforeSetup();
+    S.cg.set({
+      fen: before || run.fen(),
+      orientation: run.color,
+      turnColor: before ? (run.color === 'white' ? 'black' : 'white') : run.color,
+      lastMove: undefined,
+      check: false,
+      movable: { color: undefined, dests: new Map() },
+    });
+    setStatus(`<span class="turn ${run.color}"></span><div class="msg">You play ${run.color}<small>Watch the last move…</small></div>`);
+    await sleep(before ? 450 : 50);
+    syncBoard(true);
+    moveStatus();
+    S.t0 = Date.now();
+    if (DEBUG) window.__tl = { run, S, move: onUserMove };
+  } finally {
+    S.busy = false;
+  }
+}
+
+function syncBoard(interactive) {
+  const run = S.run;
+  const last = run.lastMove ? [run.lastMove.slice(0, 2), run.lastMove.slice(2, 4)] : undefined;
+  S.cg.set({
+    fen: run.fen(),
+    turnColor: run.turnColor(),
+    lastMove: last,
+    check: run.checkSquare() || false,
+    movable: interactive && run.status === 'playing'
+      ? { color: run.color, dests: run.dests() }
+      : { color: undefined, dests: new Map() },
+  });
+}
+
+function flash(kind) {
+  const bw = app.querySelector('#bw');
+  bw.classList.remove('flash-ok', 'flash-no');
+  void bw.offsetWidth;
+  bw.classList.add(kind === 'ok' ? 'flash-ok' : 'flash-no');
+}
+
+async function onUserMove(orig, dest) {
+  const run = S.run;
+  if (!run || run.status !== 'playing') return;
+  const res = run.tryMove(run.resolveMove(orig, dest));
+  if (res.result === 'illegal') {
+    syncBoard(true);
+    return;
+  }
+  if (res.result === 'wrong') {
+    S.cg.set({ movable: { color: undefined, dests: new Map() } });
+    flash('no');
+    await sleep(450);
+    syncBoard(false);
+    recordResult(false);
+    setStatus(`<div class="msg">✗ Not this time<small>Best was <b>${esc(res.expectedSan)}</b>.</small></div>
+      <button class="btn" id="show">Solution</button><button class="btn primary" id="next">Next →</button>`, 'no');
+    app.querySelector('#show').addEventListener('click', showSolution);
+    app.querySelector('#next').addEventListener('click', () => loadNext());
+    S.awaitingNext = true;
+    return;
+  }
+  if (res.result === 'correct') {
+    S.cg.set({ fen: res.fenAfterMove, movable: { color: undefined, dests: new Map() } });
+    renderWhat(S.step, run);
+    setStatus(`<span class="turn ${run.color}"></span><div class="msg">✓ ${esc(res.san)} — good<small>Opponent replies…</small></div>`, 'ok');
+    await sleep(380);
+    syncBoard(true);
+    moveStatus();
+    return;
+  }
+  // solved
+  syncBoard(false);
+  renderWhat(S.step, run);
+  flash('ok');
+  recordResult(true);
+  const timeUp = remainingSec() <= 0;
+  setStatus(`<div class="msg">✓ Solved<small>${run.solutionSan()}</small></div><button class="btn primary" id="next">${timeUp ? 'Finish' : 'Next →'}</button>`, 'ok');
+  app.querySelector('#next').addEventListener('click', () => loadNext());
+  S.awaitingNext = true;
+  setTimeout(() => { if (S.awaitingNext && S.run === run) loadNext(); }, 1100);
+}
+
+async function showSolution() {
+  const run = S.run;
+  const btn = app.querySelector('#show');
+  if (btn) btn.disabled = true;
+  while (S.run === run && run.revealStep()) {
+    syncBoard(false);
+    await sleep(700);
+  }
+  if (S.run === run) {
+    app.querySelector('.status .msg small').textContent = run.solutionSan();
+  }
+}
+
+function recordResult(solved) {
+  const run = S.run;
+  const step = S.step;
+  const secs = Math.max(1, (Date.now() - S.t0) / 1000);
+  const now = Date.now();
+  const entry = { puzzleId: run.id, category: step.category, review: step.kind === 'review', solved, secs, rating: run.rating, level: S.state.cats[step.category].level, change: 0 };
+  if (entry.review) {
+    const { queue, graduated } = recordReview(S.state.reviews, run.id, solved, now);
+    S.state.reviews = queue;
+    if (graduated) toast('Review mastered — off the list', 'up');
+  } else {
+    const { cat, change } = applyResult(S.state.cats[step.category], solved, secs);
+    S.state.cats[step.category] = cat;
+    entry.change = change;
+    if (!solved) S.state.reviews = scheduleMiss(S.state.reviews, { id: run.id, category: step.category }, now);
+    if (change > 0) toast(`↑ ${categoryByKey(step.category).label}: ${LEVEL_LABELS[cat.level]}`, 'up');
+    if (change < 0) toast(`↓ ${categoryByKey(step.category).label}: ${LEVEL_LABELS[cat.level]}`, 'down');
+    syncToLichess(step.category, run.id, solved);
+  }
+  S.session.results.push(entry);
+  saveState();
+  store.saveActive(S.session);
+  renderDots();
+}
+
+function syncToLichess(angle, id, win) {
+  if (!S.auth || !S.settings.syncToLichess) return;
+  lichess.submitSolutions(angle, [{ id, win, rated: true }], S.auth.token).catch((e) => {
+    console.warn('Lichess sync failed', e);
+  });
+}
+
+// ---------------------------------------------------------------- summary
+
+function finishSession() {
+  stopTimer();
+  const sess = S.session;
+  S.session = null;
+  S.run = null;
+  store.saveActive(null);
+  S.cg?.destroy?.();
+  S.cg = null;
+  if (!sess || !sess.results.length) {
+    renderHome();
+    return;
+  }
+  const after = levels();
+  const sum = summarizeSession(sess, sess.levelsBefore || after, after);
+  S.state.sessions.push(sum);
+  saveState();
+  renderSummary(sess, sum);
+}
+
+function renderSummary(sess, sum) {
+  const pct = sum.attempts ? Math.round((100 * sum.solved) / sum.attempts) : 0;
+  const mins = Math.round((Date.now() - sess.startedAt) / 60000);
+  const rows = CATEGORIES.map((c) => {
+    const b = sum.byCat[c.key];
+    const d = b.to - b.from;
+    const arrow = d > 0 ? `<span class="up">▲ ${LEVEL_LABELS[b.to]}</span>` : d < 0 ? `<span class="down">▼ ${LEVEL_LABELS[b.to]}</span>` : `<span style="color:var(--muted)">${LEVEL_LABELS[b.to]}</span>`;
+    return `<tr><td>${c.label}</td><td class="r">${b.attempts ? `${b.solved}/${b.attempts}` : '–'}</td><td class="r">${arrow}</td></tr>`;
+  }).join('');
+  const plist = sess.results.map((r) => `<a class="${r.solved ? 'ok' : 'no'}" href="${lichess.puzzleLink(r.puzzleId)}" target="_blank" rel="noopener">${r.solved ? '✓' : '✗'} ${categoryByKey(r.category).label}${r.review ? ' (review)' : ''}</a>`).join('');
+  const missed = sess.results.filter((r) => !r.solved && !r.review).length;
+  app.innerHTML = `
+    <header class="top"><div class="brand"><div class="brand-mark">♞</div>Session done</div></header>
+    <section class="card">
+      <div class="big">
+        <div><b>${sum.solved}/${sum.attempts}</b><span>solved</span></div>
+        <div><b>${pct}%</b><span>accuracy</span></div>
+        <div><b>${mins}</b><span>minutes</span></div>
+      </div>
+    </section>
+    <section class="card">
+      <h2>By length</h2>
+      <table class="rows">${rows}</table>
+    </section>
+    <section class="card">
+      <h2>Puzzles</h2>
+      <p class="sub">${missed ? `${missed} miss${missed > 1 ? 'es' : ''} added to review — you’ll see ${missed > 1 ? 'them' : 'it'} again tomorrow.` : 'Clean sheet — nothing to review.'} Tap any puzzle to analyse it on Lichess.</p>
+      <div class="plist">${plist}</div>
+    </section>
+    <button class="go" id="home">Done</button>`;
+  app.querySelector('#home').addEventListener('click', renderHome);
+}
+
+// ---------------------------------------------------------------- boot
+
+async function boot() {
+  await finishLoginIfReturning();
+  renderHome();
+  if (S.auth) refreshAccount().then(() => { if (!S.session) renderHome(); });
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !DEBUG) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+}
+
+boot();

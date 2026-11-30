@@ -1,0 +1,17 @@
+{
+  "name": "tactics-ladder",
+  "version": "1.0.0",
+  "description": "Daily adaptive Lichess tactics ladder: 1-4 move puzzles, 5 difficulty levels, time-boxed sessions.",
+  "scripts": {
+    "test": "node --test 'src/**/*.test.js'",
+    "vendor": "sh scripts/vendor.sh",
+    "serve": "python3 -m http.server 8765"
+  },
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "private": true,
+  "devDependencies": {
+    "chess.js": "^1.4.0",
+    "chessground": "^9.2.1"
+  }
+}
