@@ -9,6 +9,9 @@ import { scheduleMiss, recordReview, dueReviews } from './review.js';
 import { PuzzleRun } from './puzzle.js';
 import * as lichess from './lichess.js';
 import { makeStore, memoryStorage } from './store.js';
+import { appRecord } from './history.js';
+import { classifyMiss } from './motifs.js';
+import { renderInsights } from './insightsView.js';
 
 let storage;
 try {
@@ -169,6 +172,22 @@ function planText(minutes) {
   return `≈ ${n.join(' · ')} puzzles of 1 · 2 · 3 · 4+ moves${rv ? ` · ${rv} review${rv > 1 ? 's' : ''} first` : ''}`;
 }
 
+function statsTeaser() {
+  const n = store.loadLog().length;
+  return n ? `${n} attempts logged — see where your misses cluster` : 'Your error patterns appear here as you play';
+}
+
+function openInsights() {
+  stopTimer();
+  renderInsights(app, {
+    store,
+    auth: S.auth,
+    toast,
+    onBack: renderHome,
+    reloadState: () => { S.state = store.loadState(); },
+  });
+}
+
 function renderHome() {
   stopTimer();
   S.cg?.destroy?.();
@@ -221,6 +240,8 @@ function renderHome() {
       ${canResume ? `<button class="secondary" id="resume">Resume unfinished session</button>` : ''}
     </section>
 
+    <button class="statsbtn" id="stats"><span>📊</span><div><b>Stats &amp; blind spots</b><small>${statsTeaser()}</small></div><span class="chev">›</span></button>
+
     <section class="card">
       <h2>Your ladder</h2>
       <p class="sub">Two in a row → up a level. A miss → down one. Levels are relative to ${S.auth ? 'your Lichess puzzle rating' : 'a 1500 rating (log in to use yours)'}.</p>
@@ -252,6 +273,7 @@ function renderHome() {
   app.querySelectorAll('.time').forEach((b) => b.addEventListener('click', () => setMins(+b.dataset.min)));
   app.querySelector('#mins').addEventListener('input', (e) => setMins(+e.target.value));
   app.querySelector('#start').addEventListener('click', () => startSession(S.settings.minutes));
+  app.querySelector('#stats').addEventListener('click', openInsights);
   app.querySelector('#resume')?.addEventListener('click', () => resumeSession(active));
   app.querySelector('#login')?.addEventListener('click', login);
   app.querySelector('#acct')?.addEventListener('click', () => {
@@ -366,6 +388,8 @@ function moveStatus() {
 }
 
 async function fetchPuzzle(step) {
+  const fixture = DEBUG && new URLSearchParams(location.search).get('fixture');
+  if (fixture) return (await fetch(`src/fixtures/${encodeURIComponent(step.category === 'oneMove' ? fixture : step.category)}.json`)).json();
   const token = S.auth?.token;
   if (step.kind === 'review') return lichess.fetchPuzzleById(step.id, token);
   const seen = new Set(S.session.results.map((r) => r.puzzleId));
@@ -446,7 +470,13 @@ function flash(kind) {
 async function onUserMove(orig, dest) {
   const run = S.run;
   if (!run || run.status !== 'playing') return;
-  const res = run.tryMove(run.resolveMove(orig, dest));
+  const fenBefore = run.fen();
+  const plyBefore = run.ply;
+  const played = run.resolveMove(orig, dest);
+  const res = run.tryMove(played);
+  if (res.result === 'wrong') {
+    S.lastFail = { at: Math.floor(plyBefore / 2) + 1, tags: classifyMiss(fenBefore, res.expected, played) };
+  }
   if (res.result === 'illegal') {
     syncBoard(true);
     return;
@@ -517,6 +547,15 @@ function recordResult(solved) {
     if (change < 0) toast(`↓ ${categoryByKey(step.category).label}: ${LEVEL_LABELS[cat.level]}`, 'down');
     syncToLichess(step.category, run.id, solved);
   }
+  try {
+    store.appendLog(appRecord({
+      puzzle: run.data.puzzle, t: now, win: solved, secs, level: entry.level, review: entry.review,
+      fail: solved ? undefined : S.lastFail,
+    }));
+  } catch (e) {
+    console.warn('log write failed', e);
+  }
+  S.lastFail = null;
   S.session.results.push(entry);
   saveState();
   store.saveActive(S.session);
@@ -580,8 +619,10 @@ function renderSummary(sess, sum) {
       <p class="sub">${missed ? `${missed} miss${missed > 1 ? 'es' : ''} added to review — you’ll see ${missed > 1 ? 'them' : 'it'} again tomorrow.` : 'Clean sheet — nothing to review.'} Tap any puzzle to analyse it on Lichess.</p>
       <div class="plist">${plist}</div>
     </section>
-    <button class="go" id="home">Done</button>`;
+    <button class="go" id="home">Done</button>
+    <button class="secondary" id="toStats">📊 Stats &amp; blind spots</button>`;
   app.querySelector('#home').addEventListener('click', renderHome);
+  app.querySelector('#toStats').addEventListener('click', openInsights);
 }
 
 // ---------------------------------------------------------------- boot

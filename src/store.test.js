@@ -43,3 +43,16 @@ test('settings merge over defaults', () => {
   s.saveSettings({ minutes: 5 });
   assert.deepEqual(s.loadSettings(), { ...DEFAULT_SETTINGS, minutes: 5 });
 });
+
+test('attempt log append, cap and meta', () => {
+  const mem = memoryStorage();
+  const s = makeStore(mem);
+  assert.deepEqual(s.loadLog(), []);
+  for (let i = 0; i < 5; i++) s.appendLog({ id: `p${i}` }, 3);
+  assert.deepEqual(s.loadLog().map((r) => r.id), ['p2', 'p3', 'p4']);
+  assert.deepEqual(s.loadLogMeta(), { lastImport: 0 });
+  s.saveLogMeta({ lastImport: 42 });
+  assert.equal(s.loadLogMeta().lastImport, 42);
+  mem.setItem('tactics-ladder:log:v1', '{"not":"array"}');
+  assert.deepEqual(s.loadLog(), []);
+});

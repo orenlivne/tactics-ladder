@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
-  base64url, randomString, codeChallenge, authorizeUrl, exchangeCode, nextPuzzleUrl,
+  fetchPuzzleActivity, base64url, randomString, codeChallenge, authorizeUrl, exchangeCode, nextPuzzleUrl,
   fetchNextPuzzle, submitSolutions, puzzleLink,
 } from './lichess.js';
 
@@ -46,7 +46,7 @@ function fakeFetch(responses) {
   const impl = async (url, opts = {}) => {
     calls.push({ url, opts });
     const r = responses.shift();
-    return { ok: r.status === 200, status: r.status, json: async () => r.body };
+    return { ok: r.status === 200, status: r.status, json: async () => r.body, text: async () => r.text ?? '' };
   };
   return { impl, calls };
 }
@@ -80,4 +80,17 @@ test('submitSolutions posts JSON to the batch endpoint, no-op when logged out', 
   await submitSolutions('long', [{ id: 'a', win: true, rated: true }], 'T', f.impl);
   assert.equal(f.calls[0].url, 'https://lichess.org/api/puzzle/batch/long');
   assert.deepEqual(JSON.parse(f.calls[0].opts.body), { solutions: [{ id: 'a', win: true, rated: true }] });
+});
+
+test('fetchPuzzleActivity parses ndjson and passes max/since', async () => {
+  const f = fakeFetch([{ status: 200, text: '{"date":1,"win":true}\n\n{"date":2,"win":false}\nnot json\n' }]);
+  const rows = await fetchPuzzleActivity('T', { max: 50, since: 1234.5 }, f.impl);
+  assert.deepEqual(rows, [{ date: 1, win: true }, { date: 2, win: false }]);
+  const u = new URL(f.calls[0].url);
+  assert.equal(u.pathname, '/api/puzzle/activity');
+  assert.equal(u.searchParams.get('max'), '50');
+  assert.equal(u.searchParams.get('since'), '1235');
+  assert.equal(f.calls[0].opts.headers.Authorization, 'Bearer T');
+  const g = fakeFetch([{ status: 401 }]);
+  await assert.rejects(fetchPuzzleActivity('bad', {}, g.impl), /401/);
 });

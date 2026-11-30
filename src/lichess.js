@@ -96,6 +96,20 @@ export async function submitSolutions(angle, solutions, token, fetchImpl = fetch
   return res.json();
 }
 
+/** Your puzzle history (newest first), parsed from ndjson. */
+export async function fetchPuzzleActivity(token, { max, since } = {}, fetchImpl = fetch) {
+  const q = new URLSearchParams();
+  if (max) q.set('max', String(max));
+  if (since) q.set('since', String(Math.round(since)));
+  const res = await fetchImpl(`${LICHESS}/api/puzzle/activity?${q}`, { headers: { ...headers(token), Accept: 'application/x-ndjson' } });
+  if (res.status === 429) throw new Error('Lichess rate limit hit - wait a minute and retry.');
+  if (!res.ok) throw new Error(`Lichess ${res.status} for puzzle activity`);
+  const text = await res.text();
+  return text.split('\n').filter((l) => l.trim()).flatMap((l) => {
+    try { return [JSON.parse(l)]; } catch { return []; }
+  });
+}
+
 export async function revokeToken(token, fetchImpl = fetch) {
   if (!token) return;
   await fetchImpl(`${LICHESS}/api/token`, { method: 'DELETE', headers: headers(token) });

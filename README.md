@@ -26,6 +26,25 @@ This "2-up / 1-down" staircase settles where you solve about 71% of puzzles, whi
 
 Every puzzle you miss goes into a review queue. It comes back after **1 day**. Each time you solve it again, the gap grows to **3, 7 and then 21 days**, and after that it leaves the queue. If you miss a review, it goes back to 1 day.
 
+## Stats & blind spots
+
+Every attempt is logged: the puzzle, its rating and length, whether you solved it, how long it took, and for misses in this app, **which move you played instead**. If you log in, you can also import your **entire Lichess puzzle history**, so the analysis covers puzzles you did on lichess.org too.
+
+Each puzzle is tagged with:
+
+* **Lichess themes:** fork, pin, skewer, discovered attack, deflection, back-rank mate, and so on.
+* **Computed geometry and move-type tags:** whether the key move goes along a diagonal or a long diagonal, is a long-range, backward or sideways move, creates an alignment (two enemy pieces on one line, behind which a pin or skewer becomes possible), is quiet or a check or a capture, and which piece makes it. The tags also mark a quiet move later in the line, a sacrifice, a promotion, a king move, playing as Black, and starting in check.
+
+**Blind spots are adjusted for difficulty.** Hard themes show up on hard puzzles, so raw miss rates mislead. Each puzzle's expected miss probability comes from your own results on puzzles of the same length and a similar rating (200-point buckets, smoothed). For each tag the app computes
+
+    z = (misses − expected misses) / √Σ p(1−p)
+
+and flags tags with z ≥ 1.28 (tentative), ≥ 1.64 (moderate) or ≥ 2.33 (strong), counting only your first attempt at each puzzle. Each blind spot comes with a "what to look for" habit, links to your recent misses, and a link to practise that theme on Lichess. Tags are also grouped into higher-level families (Geometry, Alignments & lines, Move type, Material & status changes, King attacks & mates, Double attacks, Context), and the families are shown as a chart of more or fewer misses than expected.
+
+**How you miss** uses the wrong moves recorded in the app. It shows whether you go wrong on the first move (you didn't find the idea) or deeper in the line (calculation), how often you play a check or capture when the answer is a quiet move, and how often you pick the right piece but the wrong square.
+
+You can view all of this for all time, the last 90 days or the last 30 days, and use **Export / Import backup** (JSON) to keep your data or move it between devices.
+
 ## Lichess login
 
 Press **Log in with Lichess**, sign in on lichess.org and approve the request. The app uses OAuth with PKCE, so it never sees your password. The scopes are `puzzle:read` and `puzzle:write`. Logging in gives you:
@@ -33,6 +52,7 @@ Press **Log in with Lichess**, sign in on lichess.org and approve the request. T
 * puzzles you have **never seen before**,
 * difficulty relative to **your** puzzle rating,
 * results reported to Lichess, so they count toward your puzzle rating and history. You can turn this off on the home screen.
+* your full Lichess puzzle history imported into Stats & blind spots.
 
 The token is kept in this browser's `localStorage`. **Log out** revokes it.
 
@@ -56,6 +76,10 @@ npm run serve        # http://localhost:8765  (append ?debug to expose window.__
 | `src/puzzle.js` | puzzle state machine on chess.js: move checking, alt-mates, promotion |
 | `src/lichess.js` | API calls and OAuth PKCE |
 | `src/store.js` | localStorage persistence |
+| `src/motifs.js` | geometry and move-type tagging of puzzles, and classification of wrong moves |
+| `src/history.js` | attempt log: app and Lichess-history records, merge/dedupe |
+| `src/insights.js` | difficulty-adjusted blind-spot statistics, families, miss profile, trends |
+| `src/insightsView.js` | the Stats & blind spots screen |
 | `src/app.js` | UI (home, board, summary) |
 | `sw.js`, `manifest.webmanifest` | installable PWA, offline shell |
 

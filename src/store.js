@@ -7,6 +7,8 @@ const KEY_AUTH = 'tactics-ladder:auth:v1';
 const KEY_SETTINGS = 'tactics-ladder:settings:v1';
 const KEY_ACTIVE = 'tactics-ladder:active:v1';
 const KEY_PKCE = 'tactics-ladder:pkce:v1';
+const KEY_LOG = 'tactics-ladder:log:v1';
+const KEY_LOG_META = 'tactics-ladder:logmeta:v1';
 export const MAX_HISTORY = 90;
 
 export const DEFAULT_SETTINGS = { minutes: 12, syncToLichess: true };
@@ -36,6 +38,19 @@ export function makeStore(storage = globalThis.localStorage) {
     saveActive: (s) => write(storage, KEY_ACTIVE, s),
     loadPkce: () => read(storage, KEY_PKCE, null),
     savePkce: (p) => write(storage, KEY_PKCE, p),
+    loadLog: () => {
+      const l = read(storage, KEY_LOG, []);
+      return Array.isArray(l) ? l : [];
+    },
+    saveLog: (l) => write(storage, KEY_LOG, l),
+    loadLogMeta: () => ({ lastImport: 0, ...read(storage, KEY_LOG_META, {}) }),
+    saveLogMeta: (m) => write(storage, KEY_LOG_META, m),
+    /** Append one attempt (keeps the newest `max`). */
+    appendLog: (rec, max = 8000) => {
+      const l = read(storage, KEY_LOG, []);
+      const next = (Array.isArray(l) ? l : []).concat([rec]).slice(-max);
+      write(storage, KEY_LOG, next);
+    },
   };
 }
 
