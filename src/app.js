@@ -13,6 +13,8 @@ import { appRecord } from './history.js';
 import { classifyMiss } from './motifs.js';
 import { renderInsights } from './insightsView.js';
 import { poolPuzzle, loadPool, decodeRow } from './pool.js';
+import { compactPuzzle, buildLine } from './analysis.js';
+import { openAnalysis } from './analysisView.js';
 
 let storage;
 try {
@@ -508,7 +510,7 @@ async function onUserMove(orig, dest) {
   const played = run.resolveMove(orig, dest);
   const res = run.tryMove(played);
   if (res.result === 'wrong') {
-    S.lastFail = { at: Math.floor(plyBefore / 2) + 1, tags: classifyMiss(fenBefore, res.expected, played) };
+    S.lastFail = { at: Math.floor(plyBefore / 2) + 1, tags: classifyMiss(fenBefore, res.expected, played), uci: played, ply: plyBefore };
   }
   if (res.result === 'illegal') {
     syncBoard(true);
@@ -521,8 +523,9 @@ async function onUserMove(orig, dest) {
     syncBoard(false);
     recordResult(false);
     setStatus(`<div class="msg">✗ Not this time<small>Best was <b>${esc(res.expectedSan)}</b>.</small></div>
-      <button class="btn" id="show">Solution</button><button class="btn primary" id="next">Next →</button>`, 'no');
+      <div class="btns"><button class="btn" id="analyse">Analyse</button><button class="btn" id="show">Solution</button><button class="btn primary" id="next">Next →</button></div>`, 'no');
     app.querySelector('#show').addEventListener('click', showSolution);
+    app.querySelector('#analyse').addEventListener('click', () => analyseInSession(S.session.results.at(-1)));
     app.querySelector('#next').addEventListener('click', () => loadNext());
     S.awaitingNext = true;
     return;
@@ -548,6 +551,21 @@ async function onUserMove(orig, dest) {
   setTimeout(() => { if (S.awaitingNext && S.run === run) loadNext(); }, 1100);
 }
 
+/** Analysis during a session pauses the clock while it's open. */
+function analyseInSession(entry) {
+  if (!entry?.data) return;
+  const pausedAt = Date.now();
+  openAnalysis(entry, {
+    onClose: () => {
+      if (S.session) {
+        S.session.startedAt += Date.now() - pausedAt;
+        store.saveActive(S.session);
+        tick();
+      }
+    },
+  });
+}
+
 async function showSolution() {
   const run = S.run;
   const btn = app.querySelector('#show');
@@ -566,7 +584,8 @@ function recordResult(solved) {
   const step = S.step;
   const secs = Math.max(1, (Date.now() - S.t0) / 1000);
   const now = Date.now();
-  const entry = { puzzleId: run.id, category: step.category, review: step.kind === 'review', solved, secs, rating: run.rating, level: S.state.cats[step.category].level, change: 0 };
+  const entry = { puzzleId: run.id, category: step.category, review: step.kind === 'review', solved, secs, rating: run.rating, level: S.state.cats[step.category].level, change: 0,
+    data: compactPuzzle(run.data), wrong: !solved && S.lastFail ? { ply: S.lastFail.ply, uci: S.lastFail.uci } : null };
   if (entry.review) {
     const { queue, graduated } = recordReview(S.state.reviews, run.id, solved, now);
     S.state.reviews = queue;
@@ -583,7 +602,7 @@ function recordResult(solved) {
   try {
     store.appendLog(appRecord({
       puzzle: run.data.puzzle, t: now, win: solved, secs, level: entry.level, review: entry.review,
-      fail: solved ? undefined : S.lastFail,
+      fail: solved ? undefined : { at: S.lastFail?.at, tags: S.lastFail?.tags || [] },
     }));
   } catch (e) {
     console.warn('log write failed', e);
@@ -623,6 +642,15 @@ function finishSession() {
   renderSummary(sess, sum);
 }
 
+function missText(r) {
+  if (!r.data) return 'Missed';
+  try {
+    const w = buildLine(r.data, r.wrong).wrong;
+    if (w) return `You played <b>${esc(w.san)}</b> · best was <b>${esc(w.best)}</b>${w.ply > 0 ? ` (move ${Math.floor(w.ply / 2) + 1})` : ''}`;
+  } catch { /* fall through */ }
+  return 'Missed';
+}
+
 function renderSummary(sess, sum) {
   const pct = sum.attempts ? Math.round((100 * sum.solved) / sum.attempts) : 0;
   const mins = Math.round((Date.now() - sess.startedAt) / 60000);
@@ -632,7 +660,9 @@ function renderSummary(sess, sum) {
     const arrow = d > 0 ? `<span class="up">▲ ${LEVEL_LABELS[b.to]}</span>` : d < 0 ? `<span class="down">▼ ${LEVEL_LABELS[b.to]}</span>` : `<span style="color:var(--muted)">${LEVEL_LABELS[b.to]}</span>`;
     return `<tr><td>${c.label}</td><td class="r">${b.attempts ? `${b.solved}/${b.attempts}` : '–'}</td><td class="r">${arrow}</td></tr>`;
   }).join('');
-  const plist = sess.results.map((r) => `<a class="${r.solved ? 'ok' : 'no'}" href="${lichess.puzzleLink(r.puzzleId)}" target="_blank" rel="noopener">${r.solved ? '✓' : '✗'} ${categoryByKey(r.category).label}${r.review ? ' (review)' : ''}</a>`).join('');
+  const tiles = sess.results.map((r, i) => `<button class="ptile ${r.solved ? 'ok' : 'no'}" data-i="${i}" title="${r.solved ? 'Solved' : 'Missed'} — tap to analyse">
+      <b>${r.solved ? '✓' : '✗'}</b><span>${categoryByKey(r.category).label}${r.review ? ' · review' : ''}</span><small>★ ${r.rating ?? ''}</small></button>`).join('');
+  const missedList = sess.results.map((r, i) => ({ r, i })).filter(({ r }) => !r.solved);
   const missed = sess.results.filter((r) => !r.solved && !r.review).length;
   app.innerHTML = `
     <header class="top"><div class="brand"><div class="brand-mark">♞</div>Session done</div></header>
@@ -647,15 +677,26 @@ function renderSummary(sess, sum) {
       <h2>By length</h2>
       <table class="rows">${rows}</table>
     </section>
+    ${missedList.length ? `<section class="card misses">
+      <h2>Your mistakes</h2>
+      <p class="sub">${missed ? `${missed} added to review — you’ll see ${missed > 1 ? 'them' : 'it'} again tomorrow. ` : ''}Tap to see your move next to the best one, step through the line, or open the engine.</p>
+      ${missedList.map(({ r, i }) => `<button class="mistake" data-i="${i}"><b>✗</b><div><span>${categoryByKey(r.category).label}${r.review ? ' · review' : ''} · ★ ${r.rating ?? ''}</span>
+        <small>${missText(r)}</small></div><em>Analyse ›</em></button>`).join('')}
+    </section>` : `<section class="card"><h2>Your mistakes</h2><p class="sub">Clean sheet — nothing to review.</p></section>`}
     <section class="card">
-      <h2>Puzzles</h2>
-      <p class="sub">${missed ? `${missed} miss${missed > 1 ? 'es' : ''} added to review — you’ll see ${missed > 1 ? 'them' : 'it'} again tomorrow.` : 'Clean sheet — nothing to review.'} Tap any puzzle to analyse it on Lichess.</p>
-      <div class="plist">${plist}</div>
+      <h2>All puzzles</h2>
+      <div class="legend2"><span><i class="sw b-solved"></i>solved</span><span><i class="sw b-missed"></i>missed</span><span class="muted">tap any to analyse</span></div>
+      <div class="ptiles">${tiles}</div>
     </section>
     <button class="go" id="home">Done</button>
     <button class="secondary" id="toStats">📊 Stats &amp; blind spots</button>`;
   app.querySelector('#home').addEventListener('click', renderHome);
   app.querySelector('#toStats').addEventListener('click', openInsights);
+  app.querySelectorAll('[data-i]').forEach((b) => b.addEventListener('click', () => {
+    const r = sess.results[+b.dataset.i];
+    if (r.data) openAnalysis(r);
+    else window.open(lichess.puzzleLink(r.puzzleId), '_blank', 'noopener');
+  }));
 }
 
 // ---------------------------------------------------------------- boot

@@ -18,7 +18,16 @@ Rebuild the pool with `zstd -dc lichess_db_puzzle.csv.zst | python3 scripts/buil
 3. Then the session goes up the puzzle lengths Lichess offers on its [themes page](https://lichess.org/training/themes):
    **1 move → 2 moves → 3 moves → 4+ moves** (`oneMove`, `short`, `long`, `veryLong`).
    Longer puzzles get more of the clock (weights 1 : 1.25 : 1.5 : 1.75). If time gets short, the session moves on early so that you always reach the long puzzles.
-4. When the clock runs out you finish the puzzle you're on and get a summary. Each puzzle links to Lichess so you can analyse it there.
+4. When the clock runs out you finish the puzzle you're on and get a summary. Your mistakes are listed first ("You played Qb8 · best was Nh3#"), followed by colour-coded tiles for every puzzle (blue = solved, red = missed).
+
+## Analysis
+
+Tap **Analyse** right after a miss (the session clock pauses while it's open), or tap any mistake or tile in the summary. The analysis view shows:
+
+* your wrong move (red arrow) next to the best move (green arrow),
+* the whole solution, which you can step through with ⏮ ◀ ▶ ⏭ or the arrow keys,
+* **Engine analysis on Lichess**, which opens the Lichess analysis board, with Stockfish, at the position you're looking at,
+* a link to the puzzle's Lichess page and its themes.
 
 ## The ladder: five levels per length
 
@@ -87,6 +96,8 @@ npm run serve        # http://localhost:8765  (append ?debug to expose window.__
 | `src/history.js` | attempt log: app and Lichess-history records, merge/dedupe |
 | `src/insights.js` | difficulty-adjusted blind-spot statistics, families, miss profile, trends |
 | `src/insightsView.js` | the Stats & blind spots screen |
+| `src/analysis.js` | solution line, wrong-move branch, Lichess analysis URLs (pure) |
+| `src/analysisView.js` | the analysis overlay |
 | `src/app.js` | UI (home, board, summary) |
 | `sw.js`, `manifest.webmanifest` | installable PWA, offline shell |
 
