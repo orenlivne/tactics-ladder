@@ -6,6 +6,7 @@ import {
   applyResult, nextStep, maxReviews, dayStreak, localDate, summarizeSession, initialState,
 } from './ladder.js';
 import { scheduleMiss, recordReview, dueReviews } from './review.js';
+import { keepBoundsFresh } from './boardInput.js';
 import { PuzzleRun } from './puzzle.js';
 import * as lichess from './lichess.js';
 import { makeStore, memoryStorage } from './store.js';
@@ -339,6 +340,7 @@ function renderTrain() {
     draggable: { enabled: true, showGhost: true },
     drawable: { enabled: true },
   });
+  keepBoundsFresh(app.querySelector('#bw'), () => S.cg);
   stopTimer();
   S.timer = setInterval(tick, 250);
   tick();
