@@ -60,3 +60,17 @@ export function lichessAnalysisUrl(fen, color = 'white') {
 export function lineText(plies) {
   return plies.map((x, i) => (x.label.endsWith('.') || i === 0 ? `${x.label} ${x.san}` : x.san)).join(' ');
 }
+
+/** Arrow brushes for Chessground, in the app's missed (red) / solved (blue) colours. */
+export const MISS_BRUSHES = {
+  yours: { key: 'yo', color: '#e2564f', opacity: 0.95, lineWidth: 12 },
+  best: { key: 'be', color: '#4f8fe8', opacity: 0.95, lineWidth: 12 },
+};
+
+/** Board arrows for a miss: your move (red) and the best move (blue). */
+export function missShapes(playedUci, bestUci) {
+  const arrow = (uci, brush) => ({ orig: uci.slice(0, 2), dest: uci.slice(2, 4), brush });
+  const out = [arrow(playedUci, 'yours')];
+  if (bestUci && bestUci.slice(0, 4) !== playedUci.slice(0, 4)) out.push(arrow(bestUci, 'best'));
+  return out;
+}

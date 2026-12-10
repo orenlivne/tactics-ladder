@@ -2,7 +2,7 @@
 // to the best one (red vs green arrow), jump to Lichess's engine at any point.
 
 import { Chessground } from 'chessground';
-import { buildLine, lichessAnalysisUrl, lineText } from './analysis.js';
+import { buildLine, lichessAnalysisUrl, lineText, missShapes, MISS_BRUSHES } from './analysis.js';
 import { categoryByKey, LEVEL_LABELS } from './ladder.js';
 import { puzzleLink } from './lichess.js';
 
@@ -55,7 +55,7 @@ export function openAnalysis(entry, { onClose } = {}) {
     viewOnly: true,
     animation: { enabled: true, duration: 200 },
     highlight: { lastMove: true, check: true },
-    drawable: { enabled: true, visible: true },
+    drawable: { enabled: true, visible: true, brushes: MISS_BRUSHES },
   });
 
   const order = [...(line.wrong ? ['w'] : []), -1, ...line.plies.map((_, i) => i)];
@@ -70,10 +70,9 @@ export function openAnalysis(entry, { onClose } = {}) {
       fen = w.fenBefore;
       last = w.ply === 0 ? (p.lastMove ? sq(p.lastMove) : undefined) : sq(line.plies[w.ply - 1].uci);
       shapes = [
-        { orig: w.uci.slice(0, 2), dest: w.uci.slice(2, 4), brush: 'red' },
-        { orig: line.plies[w.ply].uci.slice(0, 2), dest: line.plies[w.ply].uci.slice(2, 4), brush: 'green' },
+        ...missShapes(w.uci, line.plies[w.ply].uci),
       ];
-      note = `<b class="bad">Your move: ${esc(w.san)}</b> &nbsp;·&nbsp; <b class="good">Best: ${esc(w.best)}</b><small>Red arrow = what you played, green = the solution. Step forward to see the whole line.</small>`;
+      note = `<b class="bad">Your move: ${esc(w.san)}</b> &nbsp;·&nbsp; <b class="good">Best: ${esc(w.best)}</b><small>Red arrow = what you played, blue = the best move. Step forward to see the whole line.</small>`;
     } else if (node === -1) {
       fen = line.startFen;
       last = p.lastMove ? sq(p.lastMove) : undefined;

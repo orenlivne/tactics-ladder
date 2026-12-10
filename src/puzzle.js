@@ -99,12 +99,13 @@ export class PuzzleRun {
   }
 
   /**
-   * Turn a from/to drag into a full UCI move. If it's a promotion and the
-   * expected move is the same squares, use the expected piece (so an
-   * under-promotion puzzle is solvable without a picker); otherwise queen.
+   * Turn a from/to move into full UCI. For a promotion, `promo` is the piece
+   * you picked (q/r/b/n). Without one (scripted moves), use the expected
+   * piece if the squares match, else a queen.
    */
-  resolveMove(from, to) {
+  resolveMove(from, to, promo) {
     if (!this.isPromotion(from, to)) return from + to;
+    if (promo && 'qrbn'.includes(promo)) return from + to + promo;
     const exp = this.solution[this.ply];
     if (exp && exp.slice(0, 4) === from + to && exp.length > 4) return exp;
     return from + to + 'q';

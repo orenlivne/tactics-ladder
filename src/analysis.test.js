@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { compactPuzzle, buildLine, lichessAnalysisUrl, lineText } from './analysis.js';
+import { compactPuzzle, buildLine, lichessAnalysisUrl, lineText, missShapes, MISS_BRUSHES } from './analysis.js';
 import { PuzzleRun } from './puzzle.js';
 
 const fx = (n) => JSON.parse(readFileSync(new URL(`./fixtures/${n}.json`, import.meta.url)));
@@ -60,4 +60,16 @@ test('lichessAnalysisUrl encodes the FEN the way Lichess expects', () => {
 test('lineText numbers moves', () => {
   const line = buildLine(compactPuzzle(fx('short'))); // black to move
   assert.match(lineText(line.plies), /^\d+… \S+ \d+\. \S+ \S+$/);
+});
+
+test('missShapes: red arrow for your move, blue for the best one', () => {
+  assert.deepEqual(missShapes('a1a7', 'a1a8'), [
+    { orig: 'a1', dest: 'a7', brush: 'yours' },
+    { orig: 'a1', dest: 'a8', brush: 'best' },
+  ]);
+  // same squares (e.g. wrong promotion piece): one arrow, not two on top of each other
+  assert.equal(missShapes('e7e8q', 'e7e8n').length, 1);
+  assert.equal(missShapes('e2e4', null).length, 1);
+  assert.deepEqual(Object.keys(MISS_BRUSHES).sort(), ['best', 'yours']);
+  for (const b of Object.values(MISS_BRUSHES)) assert.match(b.color, /^#[0-9a-f]{6}$/);
 });

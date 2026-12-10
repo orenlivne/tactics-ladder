@@ -2,11 +2,12 @@
 
 import { Chessground } from 'chessground';
 import {
-  CATEGORIES, LEVELS, LEVEL_LABELS, TIME_PRESETS, categoryByKey,
+  CATEGORIES, LEVELS, LEVEL_LABELS, TIME_PRESETS, categoryByKey, isUntimed, planCounts,
   applyResult, nextStep, maxReviews, dayStreak, localDate, summarizeSession, initialState,
 } from './ladder.js';
 import { scheduleMiss, recordReview, dueReviews } from './review.js';
 import { keepBoundsFresh } from './boardInput.js';
+import { stairGlyph } from './glyph.js';
 import { PuzzleRun } from './puzzle.js';
 import * as lichess from './lichess.js';
 import { makeStore, memoryStorage } from './store.js';
@@ -14,7 +15,7 @@ import { appRecord } from './history.js';
 import { classifyMiss } from './motifs.js';
 import { renderInsights } from './insightsView.js';
 import { poolPuzzle, loadPool, decodeRow } from './pool.js';
-import { compactPuzzle, buildLine } from './analysis.js';
+import { compactPuzzle, buildLine, missShapes, MISS_BRUSHES } from './analysis.js';
 import { openAnalysis } from './analysisView.js';
 
 let storage;
@@ -163,18 +164,22 @@ function historyHtml() {
     const pct = s.attempts ? Math.round((100 * s.solved) / s.attempts) : 0;
     const reach = CATEGORIES.filter((c) => s.byCat[c.key]?.attempts).length;
     return `<li><span class="when">${esc(when)}</span><span class="bar"><i style="width:${pct}%"></i></span>
-      <span class="score">${s.solved}/${s.attempts}</span><span class="when" style="min-width:0">${s.minutes}m · ${reach}/4</span></li>`;
+      <span class="score">${s.solved}/${s.attempts}</span><span class="when" style="min-width:0">${s.untimed ? '∞' : `${s.minutes}m`} · ${reach}/4</span></li>`;
   }).join('')}</ul>`;
 }
 
 function planText(minutes) {
   const due = dueReviews(S.state.reviews, Date.now()).length;
   const rv = Math.min(due, maxReviews(minutes));
-  const est = CATEGORIES.map((c) => S.state.cats[c.key].estSec);
-  const totalW = CATEGORIES.reduce((a, c) => a + c.weight, 0);
-  const n = CATEGORIES.map((c, i) => Math.max(1, Math.round(((minutes * 60 * c.weight) / totalW) / est[i])));
+  if (!(minutes > 0)) {
+    return `No clock: ${rv ? `${rv} review${rv > 1 ? 's' : ''}, then ` : ''}1 → 2 → 3 → 4+ moves in turn. Stop whenever you like.`;
+  }
+  const n = planCounts(minutes, S.state);
   return `≈ ${n.join(' · ')} puzzles of 1 · 2 · 3 · 4+ moves${rv ? ` · ${rv} review${rv > 1 ? 's' : ''} first` : ''}`;
 }
+
+const minsLabel = (m) => (m ? `${m} min` : 'no clock');
+const startLabel = (m) => (m ? `Start ${m}-minute session` : 'Start untimed session');
 
 function statsTeaser() {
   const n = store.loadLog().length;
@@ -202,7 +207,9 @@ function renderHome() {
   const totalSolved = CATEGORIES.reduce((a, c) => a + S.state.cats[c.key].solved, 0);
   const mins = S.settings.minutes;
   const active = store.loadActive();
-  const canResume = active && (now - active.startedAt) / 1000 < active.budgetSec;
+  const canResume = active && (isUntimed(active)
+    ? now - active.startedAt < 6 * 3600 * 1000
+    : (now - active.startedAt) / 1000 < active.budgetSec);
   const hour = new Date().getHours();
   const greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   const name = S.auth?.username ? `, ${esc(S.auth.username)}` : '';
@@ -231,15 +238,15 @@ function renderHome() {
 
     <section class="card">
       <h2>Time</h2>
-      <p class="sub">Puzzles go 1 → 2 → 3 → 4+ moves; longer ones get more of the clock.</p>
+      <p class="sub">Puzzles go 1 → 2 → 3 → 4+ moves. Solve a few of one length and you move on; the longer ones get the rest of the clock.</p>
       <div class="times">
-        ${TIME_PRESETS.map((p) => `<button class="time ${p.minutes === mins ? 'on' : ''}" data-min="${p.minutes}"><b>${p.minutes}<small> min</small></b><span>${p.label}</span></button>`).join('')}
+        ${TIME_PRESETS.map((p) => `<button class="time ${p.minutes === mins ? 'on' : ''}" data-min="${p.minutes}"><b>${p.minutes ? `${p.minutes}<small> min</small>` : '∞'}</b><span>${p.label}</span></button>`).join('')}
       </div>
       <label class="custom">Custom
-        <input type="range" id="mins" min="3" max="60" step="1" value="${mins}" />
-        <output id="minsOut">${mins} min</output>
+        <input type="range" id="mins" min="3" max="60" step="1" value="${mins || 3}" />
+        <output id="minsOut">${minsLabel(mins)}</output>
       </label>
-      <button class="go" id="start">Start ${mins}-minute session</button>
+      <button class="go" id="start">${startLabel(mins)}</button>
       <div class="plan" id="plan">${planText(mins)}</div>
       ${canResume ? `<button class="secondary" id="resume">Resume unfinished session</button>` : ''}
     </section>
@@ -269,9 +276,9 @@ function renderHome() {
     S.settings.minutes = m;
     store.saveSettings(S.settings);
     app.querySelectorAll('.time').forEach((b) => b.classList.toggle('on', +b.dataset.min === m));
-    app.querySelector('#mins').value = m;
-    app.querySelector('#minsOut').textContent = `${m} min`;
-    app.querySelector('#start').textContent = `Start ${m}-minute session`;
+    if (m) app.querySelector('#mins').value = m;
+    app.querySelector('#minsOut').textContent = minsLabel(m);
+    app.querySelector('#start').textContent = startLabel(m);
     app.querySelector('#plan').textContent = planText(m);
   };
   app.querySelectorAll('.time').forEach((b) => b.addEventListener('click', () => setMins(+b.dataset.min)));
@@ -304,7 +311,7 @@ function startSession(minutes) {
   const reviewQueue = dueReviews(S.state.reviews, now)
     .slice(0, maxReviews(minutes))
     .map(({ id, category }) => ({ id, category }));
-  S.session = { startedAt: now, budgetSec: minutes * 60, minutes, catIndex: 0, results: [], reviewQueue, levelsBefore: levels() };
+  S.session = { startedAt: now, budgetSec: minutes > 0 ? minutes * 60 : null, minutes, catIndex: 0, results: [], reviewQueue, levelsBefore: levels() };
   store.saveActive(S.session);
   renderTrain();
   loadNext();
@@ -320,7 +327,7 @@ function renderTrain() {
   app.innerHTML = `
     <div class="train">
       <div class="trainbar">
-        <button class="iconbtn" id="quit" title="End session">✕</button>
+        <button class="endbtn" id="quit" title="End the session now">■ End</button>
         <div class="clock" id="clock">--:--</div>
         <div class="dots" id="dots"></div>
       </div>
@@ -329,7 +336,8 @@ function renderTrain() {
       <div class="status" id="status"><div class="msg">…</div></div>
     </div>`;
   app.querySelector('#quit').addEventListener('click', () => {
-    if (!S.session.results.length || confirm('End the session now?')) finishSession();
+    const midPuzzle = S.run?.status === 'playing';
+    if (!S.session.results.length || confirm(`End the session now?${midPuzzle ? ' The puzzle on the board won’t count.' : ''}`)) finishSession();
   });
   S.cg = Chessground(app.querySelector('#board'), {
     coordinates: true,
@@ -338,7 +346,7 @@ function renderTrain() {
     movable: { free: false, showDests: true, events: { after: onUserMove } },
     premovable: { enabled: false },
     draggable: { enabled: true, showGhost: true },
-    drawable: { enabled: true },
+    drawable: { enabled: true, brushes: MISS_BRUSHES },
   });
   keepBoundsFresh(app.querySelector('#bw'), () => S.cg);
   stopTimer();
@@ -348,22 +356,41 @@ function renderTrain() {
 }
 
 function remainingSec() {
+  if (isUntimed(S.session)) return Infinity;
   return S.session.budgetSec - (Date.now() - S.session.startedAt) / 1000;
 }
 
 function tick() {
   const el = app.querySelector('#clock');
   if (!el || !S.session) return;
+  if (isUntimed(S.session)) {
+    // No budget: show time spent, counting up.
+    el.textContent = fmtClock((Date.now() - S.session.startedAt) / 1000);
+    el.classList.add('untimed');
+    return;
+  }
   const rem = remainingSec();
   el.textContent = fmtClock(rem);
   el.classList.toggle('low', rem > 0 && rem < 60);
-  el.classList.toggle('over', rem <= 0);
+  // Time's up: the session ends now, even mid-puzzle (an unfinished puzzle
+  // doesn't count). The clock is paused while analysis is open.
+  if (rem <= 0 && !S.paused) {
+    toast('Time’s up');
+    finishSession();
+  }
 }
 
 function renderDots() {
   const el = app.querySelector('#dots');
   if (!el) return;
-  el.innerHTML = S.session.results.map((r) => `<i class="${r.solved ? 'ok' : 'no'} ${r.review ? 'rv' : ''}" title="${esc(r.puzzleId)}"></i>`).join('');
+  el.innerHTML = S.session.results.map(resultGlyph).join('');
+}
+
+/** Staircase marker: shape = length (one step per move), colour = solved/missed. */
+function resultGlyph(r) {
+  const steps = CATEGORIES.findIndex((c) => c.key === r.category) + 1;
+  const label = `${r.solved ? 'Solved' : 'Missed'} ${categoryByKey(r.category).label}${r.review ? ' (review)' : ''}`;
+  return stairGlyph(steps, `${r.solved ? 'ok' : 'no'}${r.review ? ' rv' : ''}`, label);
 }
 
 function renderWhat(step, run) {
@@ -387,7 +414,7 @@ function setStatus(html, kind = '') {
 
 function moveStatus() {
   const run = S.run;
-  const over = remainingSec() <= 0 ? '<small>Time’s up — finish this one.</small>' : '';
+  const over = '';
   setStatus(`<span class="turn ${run.color}"></span><div class="msg">${run.ply === 0 ? `Find the best move for ${run.color}` : 'Keep going…'}${over || `<small>${run.playerMoves === 1 ? 'One move.' : `${run.playerMoves} moves deep.`} Tap or drag a piece.</small>`}</div>
     <a class="lichesslink" href="${lichess.puzzleLink(run.id)}" target="_blank" rel="noopener">#${esc(run.id)}</a>`);
 }
@@ -477,7 +504,7 @@ async function loadNext() {
     syncBoard(true);
     moveStatus();
     S.t0 = Date.now();
-    if (DEBUG) window.__tl = { run, S, move: onUserMove };
+    if (DEBUG) window.__tl = { run, S, move: (o, d, p) => onUserMove(o, d, undefined, p) };
   } finally {
     S.busy = false;
   }
@@ -485,6 +512,7 @@ async function loadNext() {
 
 function syncBoard(interactive) {
   const run = S.run;
+  S.cg.setAutoShapes([]);
   const last = run.lastMove ? [run.lastMove.slice(0, 2), run.lastMove.slice(2, 4)] : undefined;
   S.cg.set({
     fen: run.fen(),
@@ -497,6 +525,26 @@ function syncBoard(interactive) {
   });
 }
 
+/** Ask which piece to promote to. Resolves 'q'|'r'|'b'|'n', or null if cancelled. */
+function pickPromotion(color) {
+  return new Promise((resolve) => {
+    const bw = app.querySelector('#bw');
+    const el = document.createElement('div');
+    el.className = 'promo';
+    el.innerHTML = `<div class="promo-box cg-wrap"><div class="promo-title">Promote to</div><div class="promo-row">${
+      [['q', 'queen', 'Queen'], ['r', 'rook', 'Rook'], ['b', 'bishop', 'Bishop'], ['n', 'knight', 'Knight']]
+        .map(([k, role, name]) => `<button data-p="${k}" title="${name}" aria-label="${name}"><piece class="${role} ${color}"></piece></button>`).join('')
+    }</div><div class="promo-hint">tap outside to take back</div></div>`;
+    const done = (v) => { el.remove(); resolve(v); };
+    el.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-p]');
+      if (b) done(b.dataset.p);
+      else if (!e.target.closest('.promo-box')) done(null);
+    });
+    bw.appendChild(el);
+  });
+}
+
 function flash(kind) {
   const bw = app.querySelector('#bw');
   bw.classList.remove('flash-ok', 'flash-no');
@@ -504,12 +552,21 @@ function flash(kind) {
   bw.classList.add(kind === 'ok' ? 'flash-ok' : 'flash-no');
 }
 
-async function onUserMove(orig, dest) {
+async function onUserMove(orig, dest, _meta, promoArg) {
   const run = S.run;
   if (!run || run.status !== 'playing') return;
+  let promo = promoArg;
+  if (run.isPromotion(orig, dest) && !promo) {
+    promo = await pickPromotion(run.color);
+    if (S.run !== run || run.status !== 'playing') return;
+    if (!promo) { // cancelled: take the move back
+      syncBoard(true);
+      return;
+    }
+  }
   const fenBefore = run.fen();
   const plyBefore = run.ply;
-  const played = run.resolveMove(orig, dest);
+  const played = run.resolveMove(orig, dest, promo);
   const res = run.tryMove(played);
   if (res.result === 'wrong') {
     S.lastFail = { at: Math.floor(plyBefore / 2) + 1, tags: classifyMiss(fenBefore, res.expected, played), uci: played, ply: plyBefore };
@@ -519,12 +576,19 @@ async function onUserMove(orig, dest) {
     return;
   }
   if (res.result === 'wrong') {
+    const playedSan = run.sanOf(played);
     S.cg.set({ movable: { color: undefined, dests: new Map() } });
     flash('no');
     await sleep(450);
     syncBoard(false);
+    // Front and centre: both moves as arrows on the board, and in big type.
+    S.cg.setAutoShapes(missShapes(played, res.expected));
     recordResult(false);
-    setStatus(`<div class="msg">✗ Not this time<small>Best was <b>${esc(res.expectedSan)}</b>.</small></div>
+    const moveNo = plyBefore > 0 ? ` <em>on your move ${Math.floor(plyBefore / 2) + 1}</em>` : '';
+    setStatus(`<div class="verdict">
+        <div class="vrow you"><i></i><span>You played${moveNo}</span><b>${esc(playedSan)}</b></div>
+        <div class="vrow best"><i></i><span>Best</span><b>${esc(res.expectedSan)}</b></div>
+      </div>
       <div class="btns"><button class="btn" id="analyse">Analyse</button><button class="btn" id="show">Solution</button><button class="btn primary" id="next">Next →</button></div>`, 'no');
     app.querySelector('#show').addEventListener('click', showSolution);
     app.querySelector('#analyse').addEventListener('click', () => analyseInSession(S.session.results.at(-1)));
@@ -557,8 +621,10 @@ async function onUserMove(orig, dest) {
 function analyseInSession(entry) {
   if (!entry?.data) return;
   const pausedAt = Date.now();
+  S.paused = true;
   openAnalysis(entry, {
     onClose: () => {
+      S.paused = false;
       if (S.session) {
         S.session.startedAt += Date.now() - pausedAt;
         store.saveActive(S.session);
@@ -663,7 +729,7 @@ function renderSummary(sess, sum) {
     return `<tr><td>${c.label}</td><td class="r">${b.attempts ? `${b.solved}/${b.attempts}` : '–'}</td><td class="r">${arrow}</td></tr>`;
   }).join('');
   const tiles = sess.results.map((r, i) => `<button class="ptile ${r.solved ? 'ok' : 'no'}" data-i="${i}" title="${r.solved ? 'Solved' : 'Missed'} — tap to analyse">
-      <b>${r.solved ? '✓' : '✗'}</b><span>${categoryByKey(r.category).label}${r.review ? ' · review' : ''}</span><small>★ ${r.rating ?? ''}</small></button>`).join('');
+      ${resultGlyph(r)}<b>${r.solved ? '✓' : '✗'}</b><span>${categoryByKey(r.category).label}${r.review ? ' · review' : ''}</span><small>★ ${r.rating ?? ''}</small></button>`).join('');
   const missedList = sess.results.map((r, i) => ({ r, i })).filter(({ r }) => !r.solved);
   const missed = sess.results.filter((r) => !r.solved && !r.review).length;
   app.innerHTML = `

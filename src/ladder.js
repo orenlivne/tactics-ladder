@@ -33,7 +33,25 @@ export const TIME_PRESETS = [
   { key: 'short', label: 'Short', minutes: 5 },
   { key: 'medium', label: 'Medium', minutes: 12 },
   { key: 'long', label: 'Long', minutes: 25 },
+  { key: 'untimed', label: 'Untimed', minutes: 0 }, // no clock: stop whenever
 ];
+
+/** A session with no time budget (minutes 0): runs until you end it. */
+export function isUntimed(session) {
+  return !(session.budgetSec > 0);
+}
+
+/**
+ * Solve this many puzzles of a length in a session and you move on to the
+ * next length straight away (the time left flows to the longer ones). Scales
+ * with the budget: 1 in a 5-minute session, 2 in 12 minutes, 3 from 18.
+ */
+export function passNeeded(minutes) {
+  return Math.max(1, Math.min(3, Math.round(minutes / 6)));
+}
+
+/** Reviews served first in an untimed session (it may be only a few puzzles). */
+export const UNTIMED_REVIEWS = 2;
 
 export function categoryByKey(key) {
   const c = CATEGORIES.find((x) => x.key === key);
@@ -114,6 +132,7 @@ export function applyResult(cat, solved, secs) {
 
 /** How many spaced-repetition reviews to fit into a session of this length. */
 export function maxReviews(minutes) {
+  if (!(minutes > 0)) return UNTIMED_REVIEWS;
   return Math.max(1, Math.min(4, Math.floor(minutes / 5)));
 }
 
@@ -128,6 +147,7 @@ export function maxReviews(minutes) {
  * results entries: {category, review:boolean, solved, secs}
  */
 export function nextStep(session, state, now) {
+  if (isUntimed(session)) return nextUntimed(session, state);
   const elapsed = (now - session.startedAt) / 1000;
   const remaining = session.budgetSec - elapsed;
   if (remaining <= 0) return { kind: 'done', reason: 'time' };
@@ -146,6 +166,8 @@ export function nextStep(session, state, now) {
   const totalW = CATEGORIES.reduce((a, c) => a + c.weight, 0);
   const est = (i) => state.cats[CATEGORIES[i].key].estSec;
   const attempts = (i) => results.filter((r) => !r.review && r.category === CATEGORIES[i].key).length;
+  const solves = (i) => results.filter((r) => !r.review && r.solved && r.category === CATEGORIES[i].key).length;
+  const pass = passNeeded(session.budgetSec / 60);
 
   const last = CATEGORIES.length - 1;
   let i = session.catIndex || 0;
@@ -156,7 +178,8 @@ export function nextStep(session, state, now) {
     let laterNeed = 0;
     for (let j = i + 1; j <= last; j++) laterNeed += est(j);
     const tried = attempts(i) >= 1;
-    if (tried && (catElapsed >= deadline || remaining < laterNeed)) i++;
+    const passed = solves(i) >= pass;
+    if (tried && (passed || catElapsed >= deadline || remaining < laterNeed)) i++;
     else break;
   }
 
@@ -169,6 +192,43 @@ export function nextStep(session, state, now) {
   const category = CATEGORIES[i].key;
   const level = state.cats[category].level;
   return { kind: 'new', catIndex: i, category, level, difficulty: LEVELS[level] };
+}
+
+/**
+ * Untimed: due reviews first, then the lengths in turn (1, 2, 3, 4+, 1, ...),
+ * so even three puzzles reach a 3-mover. Never 'done' - you end it.
+ */
+function nextUntimed(session, state) {
+  const results = session.results || [];
+  const reviewsDone = results.filter((r) => r.review).length;
+  const queue = session.reviewQueue || [];
+  if (reviewsDone < queue.length) return { kind: 'review', ...queue[reviewsDone] };
+  const i = results.filter((r) => !r.review).length % CATEGORIES.length;
+  const category = CATEGORIES[i].key;
+  const level = state.cats[category].level;
+  return { kind: 'new', catIndex: i, category, level, difficulty: LEVELS[level] };
+}
+
+/**
+ * Expected puzzles per length for the home-screen plan, assuming you solve:
+ * each shorter length stops at passNeeded (or its time share), the rest of
+ * the time goes to the next ones.
+ */
+export function planCounts(minutes, state) {
+  const pass = passNeeded(minutes);
+  const totalW = CATEGORIES.reduce((a, c) => a + c.weight, 0);
+  let left = minutes * 60;
+  let budgetW = totalW;
+  return CATEGORIES.map((c, i) => {
+    const est = state.cats[c.key].estSec;
+    const share = (left * c.weight) / budgetW;
+    const n = i === CATEGORIES.length - 1
+      ? Math.max(1, Math.round(left / est))
+      : Math.max(1, Math.min(pass, Math.round(share / est)));
+    left = Math.max(0, left - n * est);
+    budgetW -= c.weight;
+    return n;
+  });
 }
 
 /** Local calendar date (YYYY-MM-DD) for a timestamp. */
@@ -212,6 +272,7 @@ export function summarizeSession(session, levelsBefore, levelsAfter) {
   return {
     startedAt: session.startedAt,
     minutes: session.minutes,
+    untimed: isUntimed(session),
     attempts: res.length,
     solved: res.filter((r) => r.solved).length,
     reviews: reviews.length,

@@ -130,3 +130,16 @@ test('checkSquare finds the checked king', () => {
   p.tryMove('a1a8');
   assert.equal(p.checkSquare(), 'g8');
 });
+
+test('promotion: the piece you pick is the move played, so under-promotion is yours to find', () => {
+  const data = {
+    game: { pgn: '' },
+    puzzle: { id: 'promo', rating: 1000, solution: ['b7b8n'], themes: [], fen: '8/1P5k/8/8/8/8/8/K7 w - - 0 1' },
+  };
+  assert.equal(new PuzzleRun(data).resolveMove('b7', 'b8', 'r'), 'b7b8r');
+  const wrong = new PuzzleRun(data);
+  assert.equal(wrong.tryMove(wrong.resolveMove('b7', 'b8', 'q')).result, 'wrong');
+  const right = new PuzzleRun(data);
+  assert.equal(right.tryMove(right.resolveMove('b7', 'b8', 'n')).result, 'solved');
+  assert.equal(new PuzzleRun(data).resolveMove('b7', 'b8', 'x'), 'b7b8n', 'bad piece ignored');
+});

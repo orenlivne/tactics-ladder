@@ -84,13 +84,14 @@ a { color: var(--accent-2); }
 .done-today { color: var(--good); font-weight: 600; }
 
 /* ---------- time picker ---------- */
-.times { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.times { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .time {
   background: var(--card-2); border: 1.5px solid var(--line); border-radius: 14px;
   padding: 14px 8px; cursor: pointer; text-align: center; transition: transform .08s, border-color .15s, background .15s;
 }
 .time:active { transform: scale(0.98); }
-.time b { display: block; font-size: 26px; font-variant-numeric: tabular-nums; }
+.time b { display: block; font-size: 26px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 420px) { .time b { font-size: 22px; } .times .time b small { font-size: 11px; } .time { padding-left: 4px; padding-right: 4px; } }
 .time b small { font-size: 13px; font-weight: 600; color: var(--muted); }
 .time span { color: var(--muted); font-size: 13px; }
 .time.on { border-color: var(--accent); background: rgba(240, 178, 63, 0.10); }
@@ -158,11 +159,34 @@ a { color: var(--accent-2); }
 }
 .clock.low { color: var(--accent-2); border-color: rgba(240,178,63,.5); }
 .clock.over { color: var(--bad); border-color: rgba(239,100,97,.5); }
+.clock.untimed { color: var(--muted); }
+.endbtn {
+  height: 40px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--card);
+  color: var(--text); font: inherit; font-weight: 700; font-size: 14px; cursor: pointer; white-space: nowrap;
+}
+.endbtn:hover { border-color: var(--bad); color: var(--bad); }
+
+/* after a miss: your move vs the best move, big */
+.verdict { flex: 1; display: grid; gap: 8px; min-width: 0; }
+.vrow { display: flex; align-items: center; gap: 10px; }
+.vrow i { width: 26px; height: 6px; border-radius: 3px; flex: none; }
+.vrow.you i { background: var(--missed); }
+.vrow.best i { background: var(--solved); }
+.vrow span { color: var(--muted); font-size: 14px; min-width: 0; }
+.vrow span em { font-style: normal; }
+.vrow b { margin-left: auto; font-size: 24px; font-variant-numeric: tabular-nums; letter-spacing: .01em; }
+.vrow.you b { color: var(--text); text-decoration: line-through; text-decoration-color: var(--missed); text-decoration-thickness: 3px; }
+.vrow.best b { color: #8fb9f5; }
 .dots { flex: 1; display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
-.dots i { width: 10px; height: 10px; border-radius: 3px; background: #3a4150; }
-.dots i.ok { background: var(--good); }
-.dots i.no { background: var(--bad); }
-.dots i.rv { outline: 1.5px solid var(--info); outline-offset: 1px; }
+.dots { align-items: flex-end; }
+/* result markers: staircase shape = puzzle length, colour = solved / missed */
+.stair { width: 16px; height: 16px; flex: none; overflow: visible; }
+.stair polygon { fill: #3a4150; stroke-linejoin: round; }
+.stair.ok polygon { fill: var(--good); }
+.stair.no polygon { fill: var(--bad); }
+.stair.rv polygon { stroke: var(--info); stroke-width: 1.6; }
+.ptile .stair { width: 22px; height: 22px; }
+.ptile.ok .stair polygon, .ptile.no .stair polygon { fill: rgba(255,255,255,.92); }
 
 .what { width: 100%; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .tag { padding: 5px 10px; border-radius: 999px; font-weight: 700; font-size: 14px; background: var(--card-2); border: 1px solid var(--line); }
@@ -392,3 +416,13 @@ details[open] summary h2::after { content: " ▾"; }
   .sheet-head .tag { font-size: 12px; padding: 4px 8px; }
   .sheet-head .rating { font-size: 12px; }
 }
+
+/* ---------- promotion picker ---------- */
+.promo { position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; background: rgba(8, 9, 12, .55); }
+.promo-box { width: auto !important; height: auto !important; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; box-shadow: var(--shadow); text-align: center; }
+.promo-title { font-weight: 700; margin-bottom: 8px; }
+.promo-row { display: flex; gap: 8px; }
+.promo-row button { width: calc(var(--bs) / 6); height: calc(var(--bs) / 6); min-width: 52px; min-height: 52px; border-radius: 10px; border: 1px solid var(--line); background: #f0d9b5; cursor: pointer; padding: 4px; }
+.promo-row button:hover, .promo-row button:focus-visible { outline: 3px solid var(--accent); }
+.promo-row piece { position: static !important; display: block; width: 100% !important; height: 100% !important; transform: none !important; }
+.promo-hint { color: var(--muted); font-size: 12px; margin-top: 8px; }
