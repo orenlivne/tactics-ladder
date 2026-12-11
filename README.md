@@ -22,12 +22,16 @@ Rebuild the pool with `zstd -dc lichess_db_puzzle.csv.zst | python3 scripts/buil
 
 ## Analysis
 
-Tap **Analyse** right after a miss (the session clock pauses while it's open), or tap any mistake or tile in the summary. The analysis view shows:
+Right after a miss, the verdict under the board shows Stockfish's score for your move and for the best one, from your side's point of view: "+" is good for you and "#" is mate. Tap **Analyse** (the session clock pauses while it's open), or tap any mistake or tile in the summary, to open the analysis board. It runs in the app, so you don't need to go to Lichess:
 
-* your wrong move (red arrow) next to the best move (green arrow),
-* the whole solution, which you can step through with ⏮ ◀ ▶ ⏭ or the arrow keys,
-* **Engine analysis on Lichess**, which opens the Lichess analysis board, with Stockfish, at the position you're looking at,
-* a link to the puzzle's Lichess page and its themes.
+* **Stockfish 19** runs on your device (WASM, lite network, single-threaded, about 1.9 MB, cached for offline use). It shows an eval bar, the current evaluation and its **top three lines**, analysed live to depth 20. Tap any move in a line to play the line up to that move. The top two moves are drawn as arrows. A switch turns the engine off, and the app remembers your choice.
+* **The board is yours to play on.** Any legal move, by tap-tap or drag, is added as a variation, the way the Lichess analysis board does it. Promotions ask which piece you want.
+* **The move tree:** the puzzle's solution is the main line, your wrong move (✗) is a variation where you played it, and your explorations are variations too, shown in brackets. Tap any move to jump to it, and use *Delete this variation* to clean up.
+* **Navigation:** ⏮ ◀ ▶ ⏭ and ⇅ (flip), or the keys ← → (back and forward), ↑ / Home (start), ↓ / End (end of the line) and f (flip). Esc closes the board.
+* It opens at the position where you went wrong, with your move as a red arrow and the best move as a blue one.
+* Small links to the puzzle on Lichess and to the current position on Lichess are still there if you want them.
+
+When you step quickly through positions, the engine stops the old search and waits for it to end, so you never see lines for the wrong position. Tests cover this with a scripted fake engine, and also with the real WASM build run under Node. On a Mac with Homebrew's `stockfish` installed, a test also checks that the WASM build agrees with the native engine on the fixture puzzles.
 
 ## The ladder: five levels per length
 
@@ -58,6 +62,15 @@ Each puzzle is tagged with:
 and flags tags with z ≥ 1.28 (tentative), ≥ 1.64 (moderate) or ≥ 2.33 (strong), counting only your first attempt at each puzzle. Each blind spot comes with a "what to look for" habit, links to your recent misses, and a link to practise that theme on Lichess. Tags are also grouped into higher-level families (Geometry, Alignments & lines, Move type, Material & status changes, King attacks & mates, Double attacks, Context), and the families are shown as a chart of more or fewer misses than expected.
 
 **How you miss** uses the wrong moves recorded in the app. It shows whether you go wrong on the first move (you didn't find the idea) or deeper in the line (calculation), how often you play a check or capture when the answer is a quiet move, and how often you pick the right piece but the wrong square.
+
+**Progress over time:**
+
+* **Puzzle performance by week**, pooled over 4 weeks so that light weeks don't jump around. It is the puzzle rating at which your results would be an even score: the average rating of the puzzles you played, plus 400 × (solved − missed) / puzzles.
+* Puzzles solved and missed per week.
+* **Your ladder level for each length after every session**, as small step charts.
+* **Error patterns over time:** a heatmap of motif families by month. Each cell compares that month's misses with what the puzzles' difficulty predicts (the same model as the blind spots). Red means more misses than expected and blue means fewer.
+
+Hover over or tap any mark for details.
 
 You can view all of this for all time, the last 90 days or the last 30 days, and use **Export / Import backup** (JSON) to keep your data or move it between devices.
 
@@ -97,8 +110,13 @@ npm run serve        # http://localhost:8765  (append ?debug to expose window.__
 | `src/insights.js` | difficulty-adjusted blind-spot statistics, families, miss profile, trends |
 | `src/insightsView.js` | the Stats & blind spots screen |
 | `src/analysis.js` | solution line, wrong-move branch, Lichess analysis URLs (pure) |
-| `src/analysisView.js` | the analysis overlay |
+| `src/tree.js` | the analysis move tree: main line, variations, navigation, move-list tokens (pure) |
+| `src/engine.js` | Stockfish: UCI parsing, eval formatting, a worker driver that never shows stale lines |
+| `src/analysisView.js` | the analysis board (engine, eval bar, lines, free moves, move tree) |
+| `src/promo.js` | promotion piece picker |
+| `src/trends.js` | weekly performance, ladder-level history, monthly error-pattern heatmap (pure) |
+| `src/charts.js` | small SVG chart builders |
 | `src/app.js` | UI (home, board, summary) |
 | `sw.js`, `manifest.webmanifest` | installable PWA, offline shell |
 
-Licence: GPL-3.0-or-later, because the app bundles [chessground](https://github.com/lichess-org/chessground), which is GPL. chess.js is BSD-2. Puzzles come from the [Lichess puzzle database](https://database.lichess.org/#puzzles) (CC0).
+Licence: GPL-3.0-or-later, because the app bundles [chessground](https://github.com/lichess-org/chessground), which is GPL. chess.js is BSD-2. Stockfish and [stockfish.js](https://github.com/nmrugg/stockfish.js) (vendored in `vendor/stockfish/`) are GPL-3.0. Puzzles come from the [Lichess puzzle database](https://database.lichess.org/#puzzles) (CC0).

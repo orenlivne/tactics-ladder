@@ -17,6 +17,8 @@ import { renderInsights } from './insightsView.js';
 import { poolPuzzle, loadPool, decodeRow } from './pool.js';
 import { compactPuzzle, buildLine, missShapes, MISS_BRUSHES } from './analysis.js';
 import { openAnalysis } from './analysisView.js';
+import { pickPromotion } from './promo.js';
+import { sharedEngine, evalMoves, evalText } from './engine.js';
 
 let storage;
 try {
@@ -362,7 +364,7 @@ function remainingSec() {
 
 function tick() {
   const el = app.querySelector('#clock');
-  if (!el || !S.session) return;
+  if (!el || !S.session || S.paused) return; // frozen while analysis is open
   if (isUntimed(S.session)) {
     // No budget: show time spent, counting up.
     el.textContent = fmtClock((Date.now() - S.session.startedAt) / 1000);
@@ -374,7 +376,7 @@ function tick() {
   el.classList.toggle('low', rem > 0 && rem < 60);
   // Time's up: the session ends now, even mid-puzzle (an unfinished puzzle
   // doesn't count). The clock is paused while analysis is open.
-  if (rem <= 0 && !S.paused) {
+  if (rem <= 0) {
     toast('Time’s up');
     finishSession();
   }
@@ -526,23 +528,19 @@ function syncBoard(interactive) {
 }
 
 /** Ask which piece to promote to. Resolves 'q'|'r'|'b'|'n', or null if cancelled. */
-function pickPromotion(color) {
-  return new Promise((resolve) => {
-    const bw = app.querySelector('#bw');
-    const el = document.createElement('div');
-    el.className = 'promo';
-    el.innerHTML = `<div class="promo-box cg-wrap"><div class="promo-title">Promote to</div><div class="promo-row">${
-      [['q', 'queen', 'Queen'], ['r', 'rook', 'Rook'], ['b', 'bishop', 'Bishop'], ['n', 'knight', 'Knight']]
-        .map(([k, role, name]) => `<button data-p="${k}" title="${name}" aria-label="${name}"><piece class="${role} ${color}"></piece></button>`).join('')
-    }</div><div class="promo-hint">tap outside to take back</div></div>`;
-    const done = (v) => { el.remove(); resolve(v); };
-    el.addEventListener('click', (e) => {
-      const b = e.target.closest('[data-p]');
-      if (b) done(b.dataset.p);
-      else if (!e.target.closest('.promo-box')) done(null);
-    });
-    bw.appendChild(el);
-  });
+// Stockfish's verdict on both moves, filled in under the big SANs.
+function showMissEvals(run, fen, played, best) {
+  if (localStorage.getItem('tl.engineOn') === '0') return;
+  const you = app.querySelector('#evYou');
+  const bst = app.querySelector('#evBest');
+  if (!you || !bst) return;
+  you.textContent = '…';
+  bst.textContent = '…';
+  evalMoves(sharedEngine(), fen, [played, best], 14).then(([a, b]) => {
+    if (S.run !== run || !you.isConnected) return;
+    you.textContent = a.score ? evalText(a.score) : '';
+    bst.textContent = b.score ? evalText(b.score) : '';
+  }).catch(() => { you.textContent = ''; bst.textContent = ''; });
 }
 
 function flash(kind) {
@@ -557,7 +555,7 @@ async function onUserMove(orig, dest, _meta, promoArg) {
   if (!run || run.status !== 'playing') return;
   let promo = promoArg;
   if (run.isPromotion(orig, dest) && !promo) {
-    promo = await pickPromotion(run.color);
+    promo = await pickPromotion(app.querySelector('#bw'), run.color);
     if (S.run !== run || run.status !== 'playing') return;
     if (!promo) { // cancelled: take the move back
       syncBoard(true);
@@ -586,14 +584,15 @@ async function onUserMove(orig, dest, _meta, promoArg) {
     recordResult(false);
     const moveNo = plyBefore > 0 ? ` <em>on your move ${Math.floor(plyBefore / 2) + 1}</em>` : '';
     setStatus(`<div class="verdict">
-        <div class="vrow you"><i></i><span>You played${moveNo}</span><b>${esc(playedSan)}</b></div>
-        <div class="vrow best"><i></i><span>Best</span><b>${esc(res.expectedSan)}</b></div>
+        <div class="vrow you"><i></i><span>You played${moveNo}</span><b>${esc(playedSan)}</b><em class="vev" id="evYou" title="Stockfish, for you"></em></div>
+        <div class="vrow best"><i></i><span>Best</span><b>${esc(res.expectedSan)}</b><em class="vev" id="evBest" title="Stockfish, for you"></em></div>
       </div>
       <div class="btns"><button class="btn" id="analyse">Analyse</button><button class="btn" id="show">Solution</button><button class="btn primary" id="next">Next →</button></div>`, 'no');
     app.querySelector('#show').addEventListener('click', showSolution);
     app.querySelector('#analyse').addEventListener('click', () => analyseInSession(S.session.results.at(-1)));
     app.querySelector('#next').addEventListener('click', () => loadNext());
     S.awaitingNext = true;
+    showMissEvals(run, fenBefore, played, res.expected);
     return;
   }
   if (res.result === 'correct') {
@@ -622,7 +621,7 @@ function analyseInSession(entry) {
   if (!entry?.data) return;
   const pausedAt = Date.now();
   S.paused = true;
-  openAnalysis(entry, {
+  const ax = openAnalysis(entry, {
     onClose: () => {
       S.paused = false;
       if (S.session) {
@@ -632,6 +631,7 @@ function analyseInSession(entry) {
       }
     },
   });
+  if (DEBUG) window.__ax = ax.api;
 }
 
 async function showSolution() {
@@ -762,7 +762,10 @@ function renderSummary(sess, sum) {
   app.querySelector('#toStats').addEventListener('click', openInsights);
   app.querySelectorAll('[data-i]').forEach((b) => b.addEventListener('click', () => {
     const r = sess.results[+b.dataset.i];
-    if (r.data) openAnalysis(r);
+    if (r.data) {
+      const ax = openAnalysis(r);
+      if (DEBUG) window.__ax = ax.api;
+    }
     else window.open(lichess.puzzleLink(r.puzzleId), '_blank', 'noopener');
   }));
 }

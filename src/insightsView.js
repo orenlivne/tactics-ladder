@@ -5,7 +5,9 @@ import {
   tagTip, tagFamily, themeUrl, FAMILIES, firstAttempts,
 } from './insights.js';
 import { lichessRecord, mergeRecords, filterSince } from './history.js';
-import { localDate, CATEGORIES } from './ladder.js';
+import { localDate, CATEGORIES, LEVEL_LABELS } from './ladder.js';
+import { weeklyTrend, weeksSpan, levelHistory, familyTrend } from './trends.js';
+import { lineChart, stackedBars, stepSpark, liftColor } from './charts.js';
 import * as lichess from './lichess.js';
 
 const DAY = 86400000;
@@ -40,6 +42,13 @@ export function renderInsights(app, ctx) {
   const appTimes = recs.filter((x) => x.src === 'app' && Number.isFinite(x.secs)).map((x) => x.secs).sort((p, q) => p - q);
   const medTime = appTimes.length ? Math.round(appTimes[Math.floor(appTimes.length / 2)]) : null;
   const firstById = new Map(firstAttempts(recs).map((x) => [x.id, x]));
+  const weeks = r.days ? Math.max(4, Math.ceil(r.days / 7)) : weeksSpan(log, now);
+  const wk = weeklyTrend(log, now, weeks);
+  const months = r.days ? Math.max(2, Math.ceil(r.days / 30)) : Math.max(3, Math.min(6, Math.ceil(weeksSpan(log, now, 1, 60) / 4.35)));
+  const ft = familyTrend(log, now, months, { minN: 8, minCell: 3 });
+  const state = ctx.state || store.loadState();
+  const lh = levelHistory(state.sessions || [], CATEGORIES.map((c) => c.key));
+  chartData = { wk, lh };
   const recentMisses = (tag) => [...firstById.values()].filter((x) => !x.win && (x.tags || []).includes(tag)).slice(-4).reverse();
 
   app.innerHTML = `
@@ -60,6 +69,30 @@ export function renderInsights(app, ctx) {
       <p class="sub" style="margin:12px 0 0">${appN} from this app · ${liN} from your Lichess history${meta.lastImport ? ` (synced ${new Date(meta.lastImport).toLocaleDateString()})` : ''}.
         ${ctx.auth ? '' : 'Log in with Lichess to pull in all your past puzzles.'}</p>
       ${ctx.auth ? `<button class="secondary" id="sync">${meta.lastImport ? 'Sync new Lichess puzzles' : 'Import my Lichess puzzle history'}</button>` : ''}
+    </section>
+
+    <section class="card">
+      <h2>Progress over time</h2>
+      <p class="sub">${perfSummary(wk)}</p>
+      <div class="chartbox" data-chart="perf"></div>
+      <h3 class="h3">Puzzles per week</h3>
+      <div class="legend2"><span><i class="sw b-solved"></i>solved</span><span><i class="sw b-missed"></i>missed</span></div>
+      <div class="chartbox" data-chart="weekly"></div>
+    </section>
+
+    <section class="card">
+      <h2>Ladder level by length</h2>
+      <p class="sub">Where the app has you on each length’s difficulty staircase, after every session${lh.length ? ` (${lh.length - 1} so far)` : ''}.</p>
+      ${lh.length > 1 ? `<div class="lvlrows">${CATEGORIES.map((c) => {
+        const cur = lh.at(-1).levels[c.key];
+        return `<div class="lvlrow"><span class="ll">${esc(c.label)}</span><div class="chartbox" data-chart="lvl:${c.key}"></div><b class="lv" style="--c:var(--l${cur ?? 1})">${cur != null ? LEVEL_LABELS[cur] : '–'}</b></div>`;
+      }).join('')}</div>` : '<p class="empty">Play a session or two to see this.</p>'}
+    </section>
+
+    <section class="card">
+      <h2>Error patterns over time</h2>
+      <p class="sub">Each cell compares your misses that month with what the puzzles’ difficulty predicts: <b class="tx-bad">red</b> = more misses than expected, <b class="tx-good">blue</b> = fewer. 1.5× means 50% more misses than expected. Blank: too few puzzles. First attempts only.</p>
+      ${heatmap(ft)}
     </section>
 
     <section class="card">
@@ -126,8 +159,78 @@ export function renderInsights(app, ctx) {
   app.querySelector('#sync')?.addEventListener('click', () => importLichess(app, ctx));
   app.querySelector('#export').addEventListener('click', () => exportData(ctx));
   app.querySelector('#importFile').addEventListener('change', (e) => importFile(e.target.files[0], app, ctx));
+  drawCharts(app);
   wireTooltips(app);
+  window.removeEventListener('resize', onResize);
+  window.addEventListener('resize', onResize);
   window.scrollTo(0, 0);
+}
+
+let chartData = null;
+let resizeTimer = 0;
+function onResize() {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    const app = document.querySelector('#app');
+    if (!app?.querySelector('[data-chart]')) {
+      window.removeEventListener('resize', onResize);
+      return;
+    }
+    drawCharts(app);
+    wireTooltips(app);
+  }, 150);
+}
+
+const wkLabel = (ms) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+function perfSummary(wk) {
+  const withPerf = wk.map((w, i) => ({ ...w, i })).filter((w) => w.perf4 != null);
+  if (!withPerf.length) return 'Your puzzle performance shows up here after a few weeks of puzzles.';
+  const last = withPerf.at(-1);
+  const earlier = withPerf.filter((w) => w.i <= last.i - 4).at(-1);
+  const diff = earlier ? last.perf4 - earlier.perf4 : null;
+  const trend = diff == null ? '' : Math.abs(diff) < 15 ? ', about level with a month earlier' : diff > 0 ? `, <b class="tx-good">up ${diff}</b> from a month earlier` : `, <b class="tx-bad">down ${-diff}</b> from a month earlier`;
+  return `Puzzle performance <b>≈ ${last.perf4}</b> over the last 4 weeks${trend}. It is the puzzle rating at which your results would be an even score: the average rating of the puzzles you played, plus 400 × (solved − missed) / puzzles.`;
+}
+
+function drawCharts(app) {
+  if (!chartData) return;
+  const { wk, lh } = chartData;
+  for (const box of app.querySelectorAll('[data-chart]')) {
+    const width = box.clientWidth || 320;
+    const kind = box.dataset.chart;
+    if (kind === 'perf') {
+      box.innerHTML = lineChart(wk.map((w) => ({
+        label: wkLabel(w.start),
+        y: w.perf4,
+        tip: w.n ? `Week of ${wkLabel(w.start)}: ${w.solved}/${w.n} solved, avg puzzle ${w.avgRating ?? '–'}${w.perf4 != null ? ` · performance ${w.perf4} (4-week)` : ''}` : `Week of ${wkLabel(w.start)}: no puzzles`,
+      })), { width, aria: 'Puzzle performance by week', cls: 'perf' });
+    } else if (kind === 'weekly') {
+      box.innerHTML = stackedBars(wk.map((w) => ({
+        label: wkLabel(w.start),
+        solved: w.solved,
+        missed: w.n - w.solved,
+        tip: w.n ? `Week of ${wkLabel(w.start)}: ${w.solved}/${w.n} solved (${pct(w.solved / w.n)})${w.medSecs != null ? ` · median ${Math.round(w.medSecs)}s` : ''} · by length ${w.byLen.map((b) => b.n).join('/')}` : `Week of ${wkLabel(w.start)}: no puzzles`,
+      })), { width, aria: 'Puzzles per week' });
+    } else if (kind.startsWith('lvl:')) {
+      const key = kind.slice(4);
+      box.innerHTML = stepSpark(lh.map((h, i) => ({
+        level: h.levels[key],
+        tip: `${h.start ? 'Before your first session' : `Session ${i}, ${new Date(h.t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`}: ${h.levels[key] != null ? LEVEL_LABELS[h.levels[key]] : '–'}`,
+      })), { width, aria: `Level for ${key} over time` });
+    }
+  }
+}
+
+function heatmap(ft) {
+  if (!ft.rows.length) return '<p class="empty">Not enough data yet: this needs a few dozen puzzles spread over at least a month.</p>';
+  const mlabel = (ms) => new Date(ms).toLocaleDateString(undefined, { month: 'short' });
+  return `<div class="tablewrap"><table class="heat">
+    <tr><th></th>${ft.months.map((m) => `<th>${esc(mlabel(m))}</th>`).join('')}</tr>
+    ${ft.rows.map((r) => `<tr><td class="hl">${esc(r.label)}</td>${r.cells.map((c, i) => (c
+      ? `<td data-tip="${esc(`${r.label}, ${mlabel(ft.months[i])}: ${c.misses} of ${c.n} missed, about ${c.exp.toFixed(1)} expected (${c.lift.toFixed(1)}×)`)}" style="background:${liftColor(c.lift)}">${c.lift.toFixed(1)}×</td>`
+      : `<td class="none" data-tip="${esc(`${r.label}, ${mlabel(ft.months[i])}: too few puzzles`)}"></td>`)).join('')}</tr>`).join('')}
+  </table></div>`;
 }
 
 function spotCard(t, misses) {

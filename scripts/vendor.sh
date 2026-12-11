@@ -11,3 +11,8 @@ cp node_modules/chessground/assets/chessground.base.css \
 cp node_modules/chess.js/LICENSE vendor/LICENSE.chess.js 2>/dev/null || true
 cp node_modules/chessground/LICENSE vendor/LICENSE.chessground
 echo "vendored: $(ls vendor | tr '\n' ' ')"
+# Stockfish (vendor/stockfish/) is copied by hand, not installed: the npm
+# package is ~200 MB because of the full-size builds we don't use. To update:
+#   npm pack stockfish@<version> && tar xzf stockfish-*.tgz
+#   cp package/bin/stockfish-*-lite-single.{js,wasm} vendor/stockfish/
+# then fix ENGINE_URL in src/engine.js and the file names in sw.js.
