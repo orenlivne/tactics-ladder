@@ -1,6 +1,6 @@
 // Network-first for the app's own files (always fresh when online, works
 // offline from cache). Lichess API calls are never cached.
-const CACHE = 'tactics-ladder-v6';
+const CACHE = 'tactics-ladder-v7';
 const SHELL = [
   './', 'index.html', 'style.css', 'manifest.webmanifest',
   'src/app.js', 'src/ladder.js', 'src/review.js', 'src/puzzle.js', 'src/lichess.js', 'src/store.js',

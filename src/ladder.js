@@ -8,9 +8,10 @@
 // demotes you one level. (This converges to ~71% success - the edge of your
 // ability, where training is most efficient.)
 //
-// A session is a time budget. It walks the lengths in order 1 -> 2 -> 3 -> 4+,
-// giving longer puzzles a larger share of the clock, so every session ends on
-// the long calculations instead of drowning in one-movers.
+// A session is a time budget. It walks the lengths in order 1 -> 2 -> 3 -> 4+
+// and aims for the same number of puzzles of each length (so a 25-minute
+// session is about 6 of each, not a pile of one kind). Time left after the
+// 4+ block goes round the lengths again, shortest first.
 
 export const LEVELS = ['easiest', 'easier', 'normal', 'harder', 'hardest'];
 export const LEVEL_LABELS = ['Easiest', 'Easier', 'Normal', 'Harder', 'Hardest'];
@@ -39,15 +40,6 @@ export const TIME_PRESETS = [
 /** A session with no time budget (minutes 0): runs until you end it. */
 export function isUntimed(session) {
   return !(session.budgetSec > 0);
-}
-
-/**
- * Solve this many puzzles of a length in a session and you move on to the
- * next length straight away (the time left flows to the longer ones). Scales
- * with the budget: 1 in a 5-minute session, 2 in 12 minutes, 3 from 18.
- */
-export function passNeeded(minutes) {
-  return Math.max(1, Math.min(3, Math.round(minutes / 6)));
 }
 
 /** Reviews served first in an untimed session (it may be only a few puzzles). */
@@ -159,39 +151,43 @@ export function nextStep(session, state, now) {
     return { kind: 'review', ...queue[reviewsDone] };
   }
 
-  // Time already spent on reviews comes off the top; split the rest by weight.
-  const reviewSec = results.filter((r) => r.review).reduce((a, r) => a + (r.secs || 0), 0);
-  const catBudget = Math.max(0, session.budgetSec - reviewSec);
-  const catElapsed = Math.max(0, elapsed - reviewSec);
-  const totalW = CATEGORIES.reduce((a, c) => a + c.weight, 0);
   const est = (i) => state.cats[CATEGORIES[i].key].estSec;
   const attempts = (i) => results.filter((r) => !r.review && r.category === CATEGORIES[i].key).length;
-  const solves = (i) => results.filter((r) => !r.review && r.solved && r.category === CATEGORIES[i].key).length;
-  const pass = passNeeded(session.budgetSec / 60);
-
   const last = CATEGORIES.length - 1;
+  const pick = (i, catIndex = i) => {
+    const category = CATEGORIES[i].key;
+    const level = state.cats[category].level;
+    return { kind: 'new', catIndex, category, level, difficulty: LEVELS[level] };
+  };
+
+  // Block phase: stay on a length until it has its share. The share is the
+  // count n that lets this length and every longer one get n puzzles in the
+  // time left (counting the ones of this length already done), so a slow
+  // start shrinks all later blocks evenly instead of starving the last one.
   let i = session.catIndex || 0;
   while (i < last) {
-    let cum = 0;
-    for (let j = 0; j <= i; j++) cum += CATEGORIES[j].weight;
-    const deadline = (catBudget * cum) / totalW;
-    let laterNeed = 0;
-    for (let j = i + 1; j <= last; j++) laterNeed += est(j);
-    const tried = attempts(i) >= 1;
-    const passed = solves(i) >= pass;
-    if (tried && (passed || catElapsed >= deadline || remaining < laterNeed)) i++;
+    let sum = 0;
+    for (let j = i; j <= last; j++) sum += est(j);
+    const target = Math.max(1, Math.round((remaining + attempts(i) * est(i)) / sum));
+    if (attempts(i) >= target) i++;
     else break;
   }
+  if (i < last) return pick(i);
 
-  // Don't start a puzzle there is clearly no time for (except the very first
-  // of the final length - you always get to see at least one 4+ mover).
-  if (i === last && attempts(last) >= 1 && remaining < 0.4 * est(last)) {
-    return { kind: 'done', reason: 'time' };
+  // 4+ block: catch up with the shorter lengths (at least one - you always
+  // get to see a 4+ mover), while one still fits.
+  let fewest = Infinity;
+  for (let j = 0; j < last; j++) fewest = Math.min(fewest, attempts(j));
+  const fits = (j) => remaining >= 0.4 * est(j);
+  if (attempts(last) === 0 || (attempts(last) < fewest && fits(last))) return pick(last);
+
+  // Spare time: go round again - the length with the fewest puzzles so far
+  // (shortest first on ties) that still fits.
+  let best = -1;
+  for (let j = 0; j <= last; j++) {
+    if (fits(j) && (best < 0 || attempts(j) < attempts(best))) best = j;
   }
-
-  const category = CATEGORIES[i].key;
-  const level = state.cats[category].level;
-  return { kind: 'new', catIndex: i, category, level, difficulty: LEVELS[level] };
+  return best < 0 ? { kind: 'done', reason: 'time' } : pick(best, last);
 }
 
 /**
@@ -210,25 +206,23 @@ function nextUntimed(session, state) {
 }
 
 /**
- * Expected puzzles per length for the home-screen plan, assuming you solve:
- * each shorter length stops at passNeeded (or its time share), the rest of
- * the time goes to the next ones.
+ * Expected puzzles per length for the home-screen plan: run the scheduler on
+ * a session where every puzzle takes exactly its current time estimate.
  */
 export function planCounts(minutes, state) {
-  const pass = passNeeded(minutes);
-  const totalW = CATEGORIES.reduce((a, c) => a + c.weight, 0);
-  let left = minutes * 60;
-  let budgetW = totalW;
-  return CATEGORIES.map((c, i) => {
-    const est = state.cats[c.key].estSec;
-    const share = (left * c.weight) / budgetW;
-    const n = i === CATEGORIES.length - 1
-      ? Math.max(1, Math.round(left / est))
-      : Math.max(1, Math.min(pass, Math.round(share / est)));
-    left = Math.max(0, left - n * est);
-    budgetW -= c.weight;
-    return n;
-  });
+  const session = { startedAt: 0, budgetSec: minutes * 60, catIndex: 0, results: [], reviewQueue: [] };
+  const n = CATEGORIES.map(() => 0);
+  let t = 0;
+  for (let guard = 0; guard < 200; guard++) {
+    const step = nextStep(session, state, t);
+    if (step.kind !== 'new') break;
+    session.catIndex = step.catIndex;
+    const secs = state.cats[step.category].estSec;
+    session.results.push({ category: step.category, review: false, solved: true, secs });
+    n[CATEGORIES.findIndex((c) => c.key === step.category)]++;
+    t += secs * 1000;
+  }
+  return n;
 }
 
 /** Local calendar date (YYYY-MM-DD) for a timestamp. */

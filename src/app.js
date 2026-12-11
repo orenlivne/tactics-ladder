@@ -238,7 +238,7 @@ function renderHome() {
 
     <section class="card">
       <h2>Time</h2>
-      <p class="sub">Puzzles go 1 → 2 → 3 → 4+ moves. Solve a few of one length and you move on; the longer ones get the rest of the clock.</p>
+      <p class="sub">Puzzles go 1 → 2 → 3 → 4+ moves, about the same number of each; spare time goes round again.</p>
       <div class="times">
         ${TIME_PRESETS.map((p) => `<button class="time ${p.minutes === mins ? 'on' : ''}" data-min="${p.minutes}"><b>${p.minutes ? `${p.minutes}<small> min</small>` : '∞'}</b><span>${p.label}</span></button>`).join('')}
       </div>
