@@ -3,10 +3,13 @@
 // Four puzzle lengths (Lichess themes) x five difficulty levels (Lichess
 // `difficulty` parameter, relative to your puzzle rating when logged in).
 //
-// Within each length we run a "2-up / 1-down" staircase that persists across
-// days: two solves in a row at a level promote you one level, a single miss
-// demotes you one level. (This converges to ~71% success - the edge of your
-// ability, where training is most efficient.)
+// Within each length we run a "2-up / 2-down" staircase that persists across
+// days: two solves in a row at a level promote you one level, two misses in a
+// row demote you one level. It is symmetric, so it settles where you solve
+// about half - which is "Normal", your own Lichess puzzle rating, the
+// difficulty Lichess itself serves. (The first version was 2-up / 1-down from
+// "Easier": that settles near 71% success, and with levels 300 points apart
+// it spent most of its time 300 below your rating - too easy.)
 //
 // A session is a time budget. It walks the lengths in order 1 -> 2 -> 3 -> 4+
 // and aims for the same number of puzzles of each length (so a 25-minute
@@ -24,7 +27,9 @@ export const CATEGORIES = [
 ];
 
 export const PROMOTE_STREAK = 2; // solves in a row needed to go up a level
-export const START_LEVEL = 1; // "easier"
+export const DEMOTE_MISSES = 2; // misses in a row needed to go down a level
+export const START_LEVEL = 2; // "normal": your own puzzle rating
+export const STATE_VERSION = 2;
 export const MAX_LEVEL = LEVELS.length - 1;
 export const EST_ALPHA = 0.25; // EMA weight for per-length solve-time estimates
 const EST_MIN = 5;
@@ -52,34 +57,45 @@ export function categoryByKey(key) {
 }
 
 export function initialCatState(cat) {
-  return { level: START_LEVEL, streak: 0, estSec: cat.defaultSec, attempts: 0, solved: 0, best: START_LEVEL };
+  return { level: START_LEVEL, streak: 0, misses: 0, estSec: cat.defaultSec, attempts: 0, solved: 0, best: START_LEVEL };
 }
 
 export function initialState() {
   return {
-    version: 1,
+    version: STATE_VERSION,
     cats: Object.fromEntries(CATEGORIES.map((c) => [c.key, initialCatState(c)])),
     reviews: [],
     sessions: [],
   };
 }
 
-/** Fill in anything missing from a stored state (forward compatibility). */
+/**
+ * Fill in anything missing from a stored state (forward compatibility).
+ * Version 1 states (2-up / 1-down from "Easier") ran too easy: on upgrade,
+ * lengths sitting below Normal are lifted to Normal. Counts, best level,
+ * history and reviews are kept.
+ */
 export function normalizeState(s) {
   const base = initialState();
   if (!s || typeof s !== 'object') return base;
+  const old = !(s.version >= 2);
   const cats = { ...base.cats };
   for (const c of CATEGORIES) {
     const stored = s.cats && s.cats[c.key];
     if (stored) {
       const merged = { ...cats[c.key], ...stored };
       merged.level = clampInt(merged.level, 0, MAX_LEVEL);
+      merged.misses = clampInt(merged.misses, 0, DEMOTE_MISSES - 1);
+      if (old && merged.level < START_LEVEL) {
+        merged.level = START_LEVEL;
+        merged.streak = 0;
+      }
       merged.best = Math.max(clampInt(merged.best ?? merged.level, 0, MAX_LEVEL), merged.level);
       cats[c.key] = merged;
     }
   }
   return {
-    version: 1,
+    version: STATE_VERSION,
     cats,
     reviews: Array.isArray(s.reviews) ? s.reviews : [],
     sessions: Array.isArray(s.sessions) ? s.sessions : [],
@@ -99,6 +115,7 @@ export function applyResult(cat, solved, secs) {
   const next = { ...cat, attempts: cat.attempts + 1, solved: cat.solved + (solved ? 1 : 0) };
   let change = 0;
   if (solved) {
+    next.misses = 0;
     next.streak = cat.streak + 1;
     if (next.streak >= PROMOTE_STREAK) {
       next.streak = 0;
@@ -109,9 +126,13 @@ export function applyResult(cat, solved, secs) {
     }
   } else {
     next.streak = 0;
-    if (cat.level > 0) {
-      next.level = cat.level - 1;
-      change = -1;
+    next.misses = (cat.misses || 0) + 1;
+    if (next.misses >= DEMOTE_MISSES) {
+      next.misses = 0;
+      if (cat.level > 0) {
+        next.level = cat.level - 1;
+        change = -1;
+      }
     }
   }
   next.best = Math.max(cat.best ?? cat.level, next.level);
@@ -120,6 +141,27 @@ export function applyResult(cat, solved, secs) {
     next.estSec = Math.min(EST_MAX, Math.max(EST_MIN, est));
   }
   return { cat: next, change };
+}
+
+// --- session clock -----------------------------------------------------------
+// The clock stops while you look at a miss (from the wrong move until Next).
+// A paused session carries `pausedAt`; resuming moves `startedAt` forward by
+// the time spent paused, so the rest of the code keeps reading
+// "elapsed = now - startedAt". None of these mutate the session.
+
+export function pauseClock(session, now) {
+  return session.pausedAt ? session : { ...session, pausedAt: now };
+}
+
+export function resumeClock(session, now) {
+  if (!session.pausedAt) return session;
+  const { pausedAt, ...rest } = session;
+  return { ...rest, startedAt: rest.startedAt + Math.max(0, now - pausedAt) };
+}
+
+/** Seconds on the clock so far (frozen while paused). */
+export function elapsedSec(session, now) {
+  return ((session.pausedAt || now) - session.startedAt) / 1000;
 }
 
 /** How many spaced-repetition reviews to fit into a session of this length. */
@@ -140,7 +182,7 @@ export function maxReviews(minutes) {
  */
 export function nextStep(session, state, now) {
   if (isUntimed(session)) return nextUntimed(session, state);
-  const elapsed = (now - session.startedAt) / 1000;
+  const elapsed = elapsedSec(session, now);
   const remaining = session.budgetSec - elapsed;
   if (remaining <= 0) return { kind: 'done', reason: 'time' };
 

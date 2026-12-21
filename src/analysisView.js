@@ -11,6 +11,7 @@ import { sharedEngine, evalText, whiteShare, pvSan, terminal } from './engine.js
 import { pickPromotion } from './promo.js';
 import { categoryByKey, LEVEL_LABELS } from './ladder.js';
 import { puzzleLink } from './lichess.js';
+import { keepBoundsFresh } from './boardInput.js';
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const sq = (uci) => [uci.slice(0, 2), uci.slice(2, 4)];
@@ -94,6 +95,9 @@ export function openAnalysis(entry, { onClose, engine = sharedEngine() } = {}) {
     draggable: { showGhost: true },
     drawable: { enabled: true, visible: true, brushes: BRUSHES },
   });
+
+  // The sheet scrolls and reflows under the board; re-measure on every press.
+  const unbind = keepBoundsFresh(el.querySelector('#axBw'), () => cg);
 
   async function onBoardMove(orig, dest) {
     const node = tree.get(cur);
@@ -292,6 +296,7 @@ export function openAnalysis(entry, { onClose, engine = sharedEngine() } = {}) {
     closed = true;
     engine.stop();
     document.removeEventListener('keydown', onKey);
+    unbind();
     cg.destroy();
     el.remove();
     document.body.classList.remove('noscroll');

@@ -4,6 +4,7 @@ import { Chessground } from 'chessground';
 import {
   CATEGORIES, LEVELS, LEVEL_LABELS, TIME_PRESETS, categoryByKey, isUntimed, planCounts,
   applyResult, nextStep, maxReviews, dayStreak, localDate, summarizeSession, initialState,
+  pauseClock, resumeClock, elapsedSec,
 } from './ladder.js';
 import { scheduleMiss, recordReview, dueReviews } from './review.js';
 import { keepBoundsFresh } from './boardInput.js';
@@ -143,17 +144,24 @@ async function logout() {
 // ---------------------------------------------------------------- home
 
 function ladderHtml() {
-  return CATEGORIES.map((c) => {
+  // Level names once, down the left side; one column of rungs per length.
+  const axis = `<div class="rungcol axis" aria-hidden="true"><div class="name">&nbsp;</div><div class="rungs">${
+    LEVEL_LABELS.map((l, i) => `<div class="rlabel" style="--c:${levelColor(i)}">${l}</div>`).join('')}</div><div class="meta">&nbsp;</div></div>`;
+  return axis + CATEGORIES.map((c) => {
     const st = S.state.cats[c.key];
     const rungs = LEVELS.map((_, l) => {
-      const cls = l === st.level ? 'cur' : l < st.level ? 'below' : '';
-      const best = l === st.best && l !== st.level ? ' best' : '';
-      return `<div class="rung ${cls}${best}" style="--c:${levelColor(l)}">${l === st.level ? LEVEL_LABELS[l] : ''}</div>`;
+      const cur = l === st.level;
+      const best = l === st.best && !cur;
+      const title = `${LEVEL_LABELS[l]}${cur ? ' — you are here' : best ? ' — the highest level you have reached' : ''}`;
+      return `<div class="rung ${cur ? 'cur' : l < st.level ? 'below' : ''}${best ? ' best' : ''}" style="--c:${levelColor(l)}" title="${title}">${cur ? 'You' : best ? 'best' : ''}</div>`;
     }).join('');
-    const pips = `<span class="pips" title="solves in a row toward the next level">${[0, 1].map((i) => `<i class="pip ${i < st.streak ? 'on' : ''}"></i>`).join('')}</span>`;
+    // Two dots: green = solves in a row (2 -> up), red = misses in a row (2 -> down).
+    const miss = st.misses || 0;
+    const pips = `<span class="pips" title="${miss ? `${miss} miss — one more in a row and you go down a level` : `${st.streak} of 2 solves in a row toward the next level`}">${
+      [0, 1].map((i) => `<i class="pip ${miss ? (i < miss ? 'miss' : '') : i < st.streak ? 'on' : ''}"></i>`).join('')}</span>`;
     const acc = st.attempts ? `${Math.round((100 * st.solved) / st.attempts)}%` : '–';
     return `<div class="rungcol"><div class="name">${c.label}</div><div class="rungs">${rungs}</div>
-      <div class="meta">${pips} · ${acc}</div></div>`;
+      <div class="meta">${pips} ${acc}</div></div>`;
   }).join('');
 }
 
@@ -209,9 +217,12 @@ function renderHome() {
   const totalSolved = CATEGORIES.reduce((a, c) => a + S.state.cats[c.key].solved, 0);
   const mins = S.settings.minutes;
   const active = store.loadActive();
+  // A session paused on a miss keeps its remaining time, but not for ever.
+  const fresh = (t) => now - t < 6 * 3600 * 1000;
   const canResume = active && (isUntimed(active)
-    ? now - active.startedAt < 6 * 3600 * 1000
-    : (now - active.startedAt) / 1000 < active.budgetSec);
+    ? fresh(active.startedAt)
+    : elapsedSec(active, now) < active.budgetSec && fresh(active.pausedAt || now));
+  const isPreset = TIME_PRESETS.some((p) => p.minutes === mins);
   const hour = new Date().getHours();
   const greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   const name = S.auth?.username ? `, ${esc(S.auth.username)}` : '';
@@ -225,27 +236,22 @@ function renderHome() {
         : `<button class="chip primary" id="login">Log in<span class="wide"> with Lichess</span></button>`}
     </header>
 
-    <section class="card">
-      <div class="hello">
-        <div>
-          <h1>${greet}${name}.</h1>
-          <div class="sub" style="margin:6px 0 0">${doneToday ? '<span class="done-today">✓ Done today</span> — another round never hurts.' : 'How much time do you have today?'}</div>
-        </div>
-        <div class="stats">
-          <div class="stat"><b>${streak}</b><span>day streak</span></div>
-          <div class="stat"><b>${totalSolved}</b><span>solved</span></div>
-        </div>
+    <div class="hello">
+      <h1>${greet}${name}.</h1>
+      <div class="stats">
+        ${doneToday ? '<span class="done-today">✓ Done today</span>' : ''}
+        <span><b>${streak}</b> day streak</span>
+        <span><b>${totalSolved}</b> solved</span>
       </div>
-    </section>
+    </div>
 
-    <section class="card">
-      <h2>Time</h2>
-      <p class="sub">Puzzles go 1 → 2 → 3 → 4+ moves, about the same number of each; spare time goes round again.</p>
+    <section class="card session">
       <div class="times">
-        ${TIME_PRESETS.map((p) => `<button class="time ${p.minutes === mins ? 'on' : ''}" data-min="${p.minutes}"><b>${p.minutes ? `${p.minutes}<small> min</small>` : '∞'}</b><span>${p.label}</span></button>`).join('')}
+        ${TIME_PRESETS.map((p) => `<button class="time ${p.minutes === mins ? 'on' : ''}" data-min="${p.minutes}" title="${p.label}">${p.minutes ? `${p.minutes}<small> min</small>` : '∞'}</button>`).join('')}
+        <button class="time ${isPreset ? '' : 'on'}" id="customBtn" title="Any length from 3 to 60 minutes">${isPreset ? 'Custom' : `${mins}<small> min</small>`}</button>
       </div>
-      <label class="custom">Custom
-        <input type="range" id="mins" min="3" max="60" step="1" value="${mins || 3}" />
+      <label class="custom" id="customRow" ${isPreset ? 'hidden' : ''}>
+        <input type="range" id="mins" min="3" max="60" step="1" value="${mins || 10}" aria-label="Session length in minutes" />
         <output id="minsOut">${minsLabel(mins)}</output>
       </label>
       <button class="go" id="start">${startLabel(mins)}</button>
@@ -253,14 +259,13 @@ function renderHome() {
       ${canResume ? `<button class="secondary" id="resume">Resume unfinished session</button>` : ''}
     </section>
 
-    <button class="statsbtn" id="stats"><span>📊</span><div><b>Stats &amp; blind spots</b><small>${statsTeaser()}</small></div><span class="chev">›</span></button>
-
     <section class="card">
       <h2>Your ladder</h2>
-      <p class="sub">Two in a row → up a level. A miss → down one. Levels are relative to ${S.auth ? 'your Lichess puzzle rating' : 'a 1500 rating (log in to use yours)'}.</p>
       <div class="ladder">${ladderHtml()}</div>
-      <div class="legend">★ best level reached · dots = solves in a row · % = all-time accuracy</div>
+      <div class="legend">2 solves in a row → up a level · 2 misses in a row → down. <b>Normal</b> = ${S.auth?.puzzleRating ? `your Lichess puzzle rating (${S.auth.puzzleRating})` : S.auth ? 'your Lichess puzzle rating' : 'a 1500 rating (log in to use yours)'}; levels are 300 points apart. Dots: solves (green) or misses (red) in a row.</div>
     </section>
+
+    <button class="statsbtn" id="stats"><span>📊</span><div><b>Stats &amp; blind spots</b><small>${statsTeaser()}</small></div><span class="chev">›</span></button>
 
     <section class="card">
       <h2>Recent sessions</h2>
@@ -274,17 +279,23 @@ function renderHome() {
       <button id="reset">Reset ladder</button>
     </footer>`;
 
-  const setMins = (m) => {
+  const customBtn = app.querySelector('#customBtn');
+  const customRow = app.querySelector('#customRow');
+  const setMins = (m, custom = false) => {
     S.settings.minutes = m;
     store.saveSettings(S.settings);
-    app.querySelectorAll('.time').forEach((b) => b.classList.toggle('on', +b.dataset.min === m));
+    app.querySelectorAll('.time[data-min]').forEach((b) => b.classList.toggle('on', !custom && +b.dataset.min === m));
+    customBtn.classList.toggle('on', custom);
+    customBtn.innerHTML = custom ? `${m}<small> min</small>` : 'Custom';
+    customRow.hidden = !custom;
     if (m) app.querySelector('#mins').value = m;
     app.querySelector('#minsOut').textContent = minsLabel(m);
     app.querySelector('#start').textContent = startLabel(m);
     app.querySelector('#plan').textContent = planText(m);
   };
-  app.querySelectorAll('.time').forEach((b) => b.addEventListener('click', () => setMins(+b.dataset.min)));
-  app.querySelector('#mins').addEventListener('input', (e) => setMins(+e.target.value));
+  app.querySelectorAll('.time[data-min]').forEach((b) => b.addEventListener('click', () => setMins(+b.dataset.min)));
+  customBtn.addEventListener('click', () => setMins(+app.querySelector('#mins').value, true));
+  app.querySelector('#mins').addEventListener('input', (e) => setMins(+e.target.value, true));
   app.querySelector('#start').addEventListener('click', () => startSession(S.settings.minutes));
   app.querySelector('#stats').addEventListener('click', openInsights);
   app.querySelector('#resume')?.addEventListener('click', () => resumeSession(active));
@@ -320,7 +331,7 @@ function startSession(minutes) {
 }
 
 function resumeSession(active) {
-  S.session = active;
+  S.session = active; // if it was paused on a miss, loadNext restarts the clock
   renderTrain();
   loadNext();
 }
@@ -359,15 +370,19 @@ function renderTrain() {
 
 function remainingSec() {
   if (isUntimed(S.session)) return Infinity;
-  return S.session.budgetSec - (Date.now() - S.session.startedAt) / 1000;
+  return S.session.budgetSec - elapsedSec(S.session, Date.now());
 }
 
 function tick() {
   const el = app.querySelector('#clock');
-  if (!el || !S.session || S.paused) return; // frozen while analysis is open
+  if (!el || !S.session) return;
+  // After a miss the clock stands still until Next (see pauseClock).
+  const paused = !!S.session.pausedAt;
+  el.classList.toggle('paused', paused);
+  el.title = paused ? 'Clock paused — it restarts when you tap Next' : '';
   if (isUntimed(S.session)) {
     // No budget: show time spent, counting up.
-    el.textContent = fmtClock((Date.now() - S.session.startedAt) / 1000);
+    el.textContent = fmtClock(elapsedSec(S.session, Date.now()));
     el.classList.add('untimed');
     return;
   }
@@ -375,8 +390,8 @@ function tick() {
   el.textContent = fmtClock(rem);
   el.classList.toggle('low', rem > 0 && rem < 60);
   // Time's up: the session ends now, even mid-puzzle (an unfinished puzzle
-  // doesn't count). The clock is paused while analysis is open.
-  if (rem <= 0) {
+  // doesn't count). Never while paused on a miss.
+  if (rem <= 0 && !paused) {
     toast('Time’s up');
     finishSession();
   }
@@ -470,6 +485,11 @@ async function loadNext() {
   if (S.busy) return;
   S.busy = true;
   S.awaitingNext = false;
+  if (S.session?.pausedAt) { // Next after a miss: the clock runs again
+    S.session = resumeClock(S.session, Date.now());
+    store.saveActive(S.session);
+    tick();
+  }
   try {
     const step = nextStep(S.session, S.state, Date.now());
     if (step.kind === 'done') {
@@ -576,6 +596,9 @@ async function onUserMove(orig, dest, _meta, promoArg) {
   if (res.result === 'wrong') {
     const playedSan = run.sanOf(played);
     S.cg.set({ movable: { color: undefined, dests: new Map() } });
+    // Stop the clock: studying the miss (solution, analysis) is free, until Next.
+    S.session = pauseClock(S.session, Date.now());
+    tick();
     flash('no');
     await sleep(450);
     syncBoard(false);
@@ -587,6 +610,7 @@ async function onUserMove(orig, dest, _meta, promoArg) {
         <div class="vrow you"><i></i><span>You played${moveNo}</span><b>${esc(playedSan)}</b><em class="vev" id="evYou" title="Stockfish, for you"></em></div>
         <div class="vrow best"><i></i><span>Best</span><b>${esc(res.expectedSan)}</b><em class="vev" id="evBest" title="Stockfish, for you"></em></div>
       </div>
+      <div class="pausednote">⏸ Clock paused until you tap Next</div>
       <div class="btns"><button class="btn" id="analyse">Analyse</button><button class="btn" id="show">Solution</button><button class="btn primary" id="next">Next →</button></div>`, 'no');
     app.querySelector('#show').addEventListener('click', showSolution);
     app.querySelector('#analyse').addEventListener('click', () => analyseInSession(S.session.results.at(-1)));
@@ -616,21 +640,10 @@ async function onUserMove(orig, dest, _meta, promoArg) {
   setTimeout(() => { if (S.awaitingNext && S.run === run) loadNext(); }, 1100);
 }
 
-/** Analysis during a session pauses the clock while it's open. */
+/** Analysis during a session: only offered after a miss, when the clock is already paused. */
 function analyseInSession(entry) {
   if (!entry?.data) return;
-  const pausedAt = Date.now();
-  S.paused = true;
-  const ax = openAnalysis(entry, {
-    onClose: () => {
-      S.paused = false;
-      if (S.session) {
-        S.session.startedAt += Date.now() - pausedAt;
-        store.saveActive(S.session);
-        tick();
-      }
-    },
-  });
+  const ax = openAnalysis(entry);
   if (DEBUG) window.__ax = ax.api;
 }
 
@@ -643,7 +656,8 @@ async function showSolution() {
     await sleep(700);
   }
   if (S.run === run) {
-    app.querySelector('.status .msg small').textContent = run.solutionSan();
+    const small = app.querySelector('.status .msg small');
+    if (small) small.textContent = run.solutionSan();
   }
 }
 
@@ -693,7 +707,7 @@ function syncToLichess(angle, id, win) {
 
 function finishSession() {
   stopTimer();
-  const sess = S.session;
+  const sess = S.session && resumeClock(S.session, Date.now());
   S.session = null;
   S.run = null;
   store.saveActive(null);

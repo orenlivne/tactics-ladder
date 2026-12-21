@@ -22,7 +22,7 @@ Rebuild the pool with `zstd -dc lichess_db_puzzle.csv.zst | python3 scripts/buil
 
 ## Analysis
 
-Right after a miss, the verdict under the board shows Stockfish's score for your move and for the best one, from your side's point of view: "+" is good for you and "#" is mate. Tap **Analyse** (the session clock pauses while it's open), or tap any mistake or tile in the summary, to open the analysis board. It runs in the app, so you don't need to go to Lichess:
+Right after a miss, the verdict under the board shows Stockfish's score for your move and for the best one, from your side's point of view: "+" is good for you and "#" is mate. **The session clock stops at a miss and starts again when you tap Next**, so looking at the solution or the analysis costs no session time. Tap **Analyse**, or tap any mistake or tile in the summary, to open the analysis board. It runs in the app, so you don't need to go to Lichess:
 
 * **Stockfish 19** runs on your device (WASM, lite network, single-threaded, about 1.9 MB, cached for offline use). It shows an eval bar, the current evaluation and its **top three lines**, analysed live to depth 20. Tap any move in a line to play the line up to that move. The top two moves are drawn as arrows. A switch turns the engine off, and the app remembers your choice.
 * **The board is yours to play on.** Any legal move, by tap-tap or drag, is added as a variation, the way the Lichess analysis board does it. Promotions ask which piece you want.
@@ -38,9 +38,9 @@ When you step quickly through positions, the engine stops the old search and wai
 Each length has its own level, using Lichess's five difficulties: *Easiest, Easier, Normal, Harder, Hardest*. When you're logged in these are relative to your Lichess puzzle rating (roughly −600 … +600); logged out, they're relative to 1500.
 
 * **Two solves in a row → up one level.**
-* **One miss → down one level.**
+* **Two misses in a row → down one level.**
 
-This "2-up / 1-down" staircase settles where you solve about 71% of puzzles, which is hard enough to be training and easy enough to keep you going. Your levels carry over from day to day, so you start each session where you left off.
+Every length starts at *Normal*. This symmetric "2-up / 2-down" staircase settles where you solve about half the puzzles, which is your own rating, the difficulty Lichess itself serves. (The first version started at *Easier* and dropped a level on every miss; that settles near 71% and, with levels 300 points apart, spent most of its time 300 points below your rating, which was too easy. Ladders saved by that version are lifted to at least *Normal* once.) On the home screen, a dashed "best" rung marks the highest level you have reached when you are below it now. Your levels carry over from day to day, so you start each session where you left off.
 
 ## Spaced repetition
 

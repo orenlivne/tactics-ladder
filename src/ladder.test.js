@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CATEGORIES, LEVELS, MAX_LEVEL, START_LEVEL, PROMOTE_STREAK, UNTIMED_REVIEWS, isUntimed, planCounts,
+  CATEGORIES, LEVELS, MAX_LEVEL, START_LEVEL, PROMOTE_STREAK, DEMOTE_MISSES, STATE_VERSION, UNTIMED_REVIEWS,
+  pauseClock, resumeClock, elapsedSec, isUntimed, planCounts,
   initialState, normalizeState, applyResult, nextStep, maxReviews, dayStreak, localDate, summarizeSession,
 } from './ladder.js';
 
@@ -27,25 +28,66 @@ test('staircase: two solves in a row promote one level', () => {
   assert.equal(cat.best, START_LEVEL + 1);
 });
 
-test('staircase: one miss demotes and resets the streak', () => {
-  let { cat } = applyResult(cat0(), true, 10);
+test('staircase: starts at Normal (your own rating)', () => {
+  assert.equal(LEVELS[START_LEVEL], 'normal');
+});
+
+test('staircase: one miss resets the streak but keeps the level', () => {
+  const { cat } = applyResult(cat0(), true, 10);
   const r = applyResult(cat, false, 10);
-  assert.equal(r.change, -1);
-  assert.equal(r.cat.level, START_LEVEL - 1);
+  assert.equal(r.change, 0);
+  assert.equal(r.cat.level, START_LEVEL);
   assert.equal(r.cat.streak, 0);
+  assert.equal(r.cat.misses, 1);
   assert.equal(r.cat.attempts, 2);
   assert.equal(r.cat.solved, 1);
-  assert.equal(r.cat.best, START_LEVEL, 'best never decreases');
+});
+
+test('staircase: two misses in a row demote one level', () => {
+  assert.equal(DEMOTE_MISSES, 2);
+  let { cat, change } = applyResult(cat0(), false, 10);
+  assert.equal(change, 0);
+  ({ cat, change } = applyResult(cat, false, 10));
+  assert.equal(change, -1);
+  assert.equal(cat.level, START_LEVEL - 1);
+  assert.equal(cat.misses, 0);
+  assert.equal(cat.best, START_LEVEL, 'best never decreases');
+});
+
+test('staircase: a solve between two misses cancels the demotion', () => {
+  let cat = applyResult(cat0(), false, 10).cat;
+  cat = applyResult(cat, true, 10).cat;
+  assert.equal(cat.misses, 0);
+  const r = applyResult(cat, false, 10);
+  assert.equal(r.change, 0);
+  assert.equal(r.cat.level, START_LEVEL);
+});
+
+test('staircase: is symmetric, so a 50% solver stays put on average', () => {
+  // Every pattern of 4 results, equally likely: net level change sums to 0.
+  let net = 0;
+  for (let m = 0; m < 16; m++) {
+    let cat = cat0();
+    for (let k = 0; k < 4; k++) cat = applyResult(cat, !!((m >> k) & 1), 10).cat;
+    net += cat.level - START_LEVEL;
+  }
+  assert.equal(net, 0);
 });
 
 test('staircase: clamps at easiest and hardest', () => {
-  let c = { ...cat0(), level: 0 };
+  let c = { ...cat0(), level: 0, misses: 1 };
   assert.equal(applyResult(c, false, 5).cat.level, 0);
   assert.equal(applyResult(c, false, 5).change, 0);
   c = { ...cat0(), level: MAX_LEVEL, streak: 1 };
   const r = applyResult(c, true, 5);
   assert.equal(r.cat.level, MAX_LEVEL);
   assert.equal(r.change, 0);
+});
+
+test('staircase: old states without a miss count still work', () => {
+  const c = cat0();
+  delete c.misses;
+  assert.equal(applyResult(c, false, 5).cat.misses, 1);
 });
 
 test('applyResult does not mutate its input', () => {
@@ -74,6 +116,42 @@ test('normalizeState repairs junk and keeps valid data', () => {
   assert.equal(s.cats.short.streak, 1);
   assert.equal(s.cats.oneMove.level, START_LEVEL);
   assert.deepEqual(s.reviews, []);
+});
+
+test('normalizeState: a version-1 state is lifted to Normal once, history kept', () => {
+  const v1 = { version: 1, cats: { oneMove: { level: 0, streak: 1, best: 3, attempts: 9, solved: 6 }, long: { level: 4, streak: 1, best: 4 } }, sessions: [{ startedAt: 1 }] };
+  const s = normalizeState(v1);
+  assert.equal(s.version, STATE_VERSION);
+  assert.equal(s.cats.oneMove.level, START_LEVEL);
+  assert.equal(s.cats.oneMove.streak, 0);
+  assert.equal(s.cats.oneMove.best, 3);
+  assert.equal(s.cats.oneMove.attempts, 9);
+  assert.equal(s.cats.long.level, 4, 'levels above Normal are untouched');
+  assert.equal(s.cats.long.streak, 1);
+  assert.equal(s.sessions.length, 1);
+  // Once upgraded, a later drop below Normal is respected.
+  const again = normalizeState({ ...s, cats: { ...s.cats, oneMove: { ...s.cats.oneMove, level: 1 } } });
+  assert.equal(again.cats.oneMove.level, 1);
+});
+
+test('clock: pausing freezes elapsed time, resuming gives the time back', () => {
+  const s = { startedAt: T0, budgetSec: 300, results: [] };
+  assert.equal(elapsedSec(s, T0 + 60000), 60);
+  const p = pauseClock(s, T0 + 60000);
+  assert.equal(s.pausedAt, undefined, 'input not mutated');
+  assert.equal(elapsedSec(p, T0 + 200000), 60);
+  assert.equal(pauseClock(p, T0 + 90000), p, 'pausing twice keeps the first pause');
+  const r = resumeClock(p, T0 + 200000);
+  assert.equal('pausedAt' in r, false);
+  assert.equal(elapsedSec(r, T0 + 200000), 60);
+  assert.equal(elapsedSec(r, T0 + 230000), 90);
+  assert.equal(resumeClock(r, T0 + 999999), r, 'resuming a running clock is a no-op');
+});
+
+test('clock: a paused session does not run out of time', () => {
+  const s = pauseClock({ startedAt: T0, budgetSec: 300, catIndex: 0, results: [], reviewQueue: [] }, T0 + 290000);
+  assert.equal(nextStep(s, initialState(), T0 + 3600000).kind, 'new');
+  assert.equal(nextStep(resumeClock(s, T0 + 3600000), initialState(), T0 + 3600000 + 11000).kind, 'done');
 });
 
 test('maxReviews scales with session length, 1..4', () => {
