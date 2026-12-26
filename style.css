@@ -528,3 +528,17 @@ details[open] summary h2::after { content: " ▾"; }
   .sheet.ax .boardwrap.small { --bs: min(calc(100dvh - 120px), calc(100vw - 480px), 680px); }
   .sheet.ax .pvm { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 }
+
+/* ---------- step back before the opponent's move; unfinished puzzle ---------- */
+.peek { display: inline-flex; gap: 4px; }
+.peek button { width: 34px; height: 30px; border-radius: 9px; border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; font-size: 13px; padding: 0; }
+.peek button:disabled { opacity: .35; cursor: default; }
+.peek button:not(:disabled):hover { border-color: var(--accent); }
+.tag.unfill { background: #5b6474; color: #fff; border-color: transparent; }
+.b-un { background: #5b6474; }
+.ptile.un { background: #5b6474; }
+.ptile.un .stair polygon { fill: rgba(255,255,255,.92); }
+.card.unfinished { border-color: #5b6474; }
+.mistake.un { background: rgba(91,100,116,.18); border-color: #5b6474; }
+.mistake.un > b { background: #5b6474; }
+.mistake.un em { color: var(--text); }

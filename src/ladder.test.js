@@ -215,8 +215,14 @@ test('scheduler: will not start a puzzle with almost no time left', () => {
   const res = [r('oneMove', 20), r('short', 40), r('long', 70), r('veryLong', 100)];
   const s = { ...session(12, res), catIndex: 3 };
   assert.equal(nextStep(s, st, T0 + 715000).kind, 'done'); // 5s left: not even a 1-mover
-  // 20s left: no 4+ (needs ~44s) but a 1-mover fits
-  assert.equal(nextStep(s, st, T0 + 700000).category, 'oneMove');
+  // 20s left: no 4+ (needs ~44s), but a 2-mover (needs ~18s) is behind its share
+  assert.equal(nextStep(s, st, T0 + 700000).category, 'short');
+  // 12s left: only a 1-mover fits, and 1-movers are already ahead of their
+  // share (1 of 1 against 1 of 3 two-movers): stop a few seconds early.
+  assert.equal(nextStep(s, st, T0 + 708000).kind, 'done');
+  // Once the other lengths have had their share, a 1-mover fills the gap.
+  const even = { ...s, results: [...res, r('short', 40), r('short', 40), r('long', 70), r('veryLong', 100)] };
+  assert.equal(nextStep(even, st, T0 + 708000).category, 'oneMove');
 });
 
 test('simulated sessions: every length is visited and level stays in range', () => {
@@ -278,7 +284,7 @@ test('summarizeSession tallies per length and level changes', () => {
   assert.equal(sum.byCat.long.attempts, 0);
 });
 
-test('untimed: reviews first, then 1, 2, 3, 4+ in turn, never done', () => {
+test('untimed: reviews first, then 1, 2, 2, 3, 4+, 2, 3, 4+ and round again, never done', () => {
   const st = initialState();
   st.cats.long.level = 4;
   const s = { startedAt: T0, budgetSec: null, minutes: 0, catIndex: 0, results: [], reviewQueue: [{ id: 'a', category: 'short' }] };
@@ -288,14 +294,14 @@ test('untimed: reviews first, then 1, 2, 3, 4+ in turn, never done', () => {
   assert.deepEqual([step.kind, step.id], ['review', 'a']);
   s.results.push(r('short', 30, false, true));
   const seen = [];
-  for (let k = 0; k < 6; k++) {
+  for (let k = 0; k < 10; k++) {
     step = nextStep(s, st, T0 + 1e9 * k); // hours later: still going
     assert.equal(step.kind, 'new');
     seen.push(step.category);
     s.results.push(r(step.category, 600, k % 2 === 0));
   }
-  assert.deepEqual(seen, ['oneMove', 'short', 'long', 'veryLong', 'oneMove', 'short']);
-  assert.equal(nextStep({ ...s, results: s.results.slice(0, 3) }, st, T0).difficulty, 'hardest');
+  assert.deepEqual(seen, ['oneMove', 'short', 'short', 'long', 'veryLong', 'short', 'long', 'veryLong', 'oneMove', 'short']);
+  assert.equal(nextStep({ ...s, results: s.results.slice(0, 4) }, st, T0).difficulty, 'hardest');
 });
 
 test('untimed sessions are marked in the summary', () => {
@@ -323,50 +329,63 @@ function playOut(minutes, st = initialState()) {
   return { order, counts };
 }
 
-test('scheduler: about the same number of each length, in blocks 1 -> 2 -> 3 -> 4+', () => {
+test('scheduler: counts are about 1 : 3 : 2 : 2, in blocks 1 -> 2 -> 3 -> 4+', () => {
   for (const minutes of [8, 12, 25, 40]) {
     const { order, counts } = playOut(minutes);
-    assert.ok(Math.max(...counts) - Math.min(...counts) <= 2, `${minutes} min: ${counts}`);
+    const [one, two, three, four] = counts;
+    assert.ok(two > three && two > four && two >= 2 * one, `${minutes} min: 2-movers are the biggest block (${counts})`);
+    assert.ok(one <= three && one <= four, `${minutes} min: 1-movers are the smallest (${counts})`);
+    assert.ok(Math.abs(three - four) <= 1, `${minutes} min: ${counts}`);
     // the first pass is in blocks: the length index never goes down until every length has had its turn
     const idx = order.map((k) => CATEGORIES.findIndex((c) => c.key === k));
     const firstLong = idx.indexOf(3);
     assert.ok(firstLong > 0);
     for (let j = 1; j <= firstLong; j++) assert.ok(idx[j] >= idx[j - 1], `${minutes} min: ${order}`);
   }
-  assert.deepEqual(playOut(25).counts, [6, 6, 6, 6]);
-  assert.deepEqual(playOut(12).counts, [3, 3, 3, 3]);
+  assert.deepEqual(playOut(8).counts, [1, 3, 2, 2]);
+  assert.deepEqual(playOut(25).counts, [3, 9, 6, 5]);
+});
+
+test('scheduler: you are on 2-movers within a couple of puzzles', () => {
+  for (const minutes of [5, 12, 25]) {
+    const { order } = playOut(minutes);
+    assert.ok(order.indexOf('short') <= 3, `${minutes} min: ${order}`);
+  }
 });
 
 test('scheduler: 4+ movers do not take over a long session', () => {
   const { counts } = playOut(40);
-  assert.ok(counts[3] <= counts[0] + 1, String(counts));
+  assert.ok(counts[3] <= counts[2] + 1, String(counts));
 });
 
 test('scheduler: a slow start shrinks every later block, not just the last', () => {
   const st = initialState();
-  // 12 min, but the 1-movers took 3 minutes: 540s left for 2/3/4+ (est 230s) -> 2 each
+  // 12 min, but the 1-movers took 3 minutes: 540s left for 2/3/4+, whose
+  // round (3 + 2 + 2 puzzles) is est 505s -> one round: 3 two-movers, not 4.
   const s = session(12, [r('oneMove', 60), r('oneMove', 60), r('oneMove', 60)]);
   s.catIndex = 1;
   const t = T0 + 180000;
   assert.equal(nextStep(s, st, t).category, 'short');
   s.results.push(r('short', 45), r('short', 45));
-  assert.equal(nextStep(s, st, t + 90000).category, 'long');
+  assert.equal(nextStep(s, st, t + 90000).category, 'short');
+  s.results.push(r('short', 45));
+  assert.equal(nextStep(s, st, t + 135000).category, 'long');
 });
 
-test('scheduler: spare time after the 4+ block goes round again, shortest first', () => {
+test('scheduler: spare time after the 4+ block tops up the length furthest behind its share', () => {
   const st = initialState();
   const res = [r('oneMove', 5), r('short', 5), r('long', 5), r('veryLong', 5)];
   const s = { ...session(12, res), catIndex: 3 };
   let step = nextStep(s, st, T0 + 20000);
-  assert.equal(step.category, 'oneMove');
+  assert.equal(step.category, 'short', '1 of a share of 3: furthest behind');
   assert.equal(step.catIndex, 3, 'catIndex stays on the last block');
-  s.results.push(r('oneMove', 5));
-  assert.equal(nextStep(s, st, T0 + 25000).category, 'short');
+  s.results.push(r('short', 5));
+  assert.equal(nextStep(s, st, T0 + 25000).category, 'long');
 });
 
 test('planCounts matches what the scheduler serves', () => {
   const st = initialState();
   for (const m of [5, 12, 25]) assert.deepEqual(planCounts(m, st), playOut(m, st).counts, `${m} min`);
-  assert.deepEqual(planCounts(25, st), [6, 6, 6, 6]);
+  assert.deepEqual(planCounts(25, st), [3, 9, 6, 5]);
   assert.ok(planCounts(3, st).every((n) => n >= 1), 'every length even in a short session');
 });

@@ -182,7 +182,7 @@ function planText(minutes) {
   const due = dueReviews(S.state.reviews, Date.now()).length;
   const rv = Math.min(due, maxReviews(minutes));
   if (!(minutes > 0)) {
-    return `No clock: ${rv ? `${rv} review${rv > 1 ? 's' : ''}, then ` : ''}1 → 2 → 3 → 4+ moves in turn. Stop whenever you like.`;
+    return `No clock: ${rv ? `${rv} review${rv > 1 ? 's' : ''}, then ` : ''}a 1-mover, then mostly 2, 3 and 4+ moves. Stop whenever you like.`;
   }
   const n = planCounts(minutes, S.state);
   return `≈ ${n.join(' · ')} puzzles of 1 · 2 · 3 · 4+ moves${rv ? ` · ${rv} review${rv > 1 ? 's' : ''} first` : ''}`;
@@ -348,6 +348,10 @@ function renderTrain() {
       <div class="boardwrap" id="bw"><div id="board" class="cg-wrap"></div><div class="loading" id="loading">Fetching puzzle…</div></div>
       <div class="status" id="status"><div class="msg">…</div></div>
     </div>`;
+  app.querySelector('#what').addEventListener('click', (e) => {
+    if (e.target.id === 'peekBack') peek(true);
+    else if (e.target.id === 'peekFwd') peek(false);
+  });
   app.querySelector('#quit').addEventListener('click', () => {
     const midPuzzle = S.run?.status === 'playing';
     if (!S.session.results.length || confirm(`End the session now?${midPuzzle ? ' The puzzle on the board won’t count.' : ''}`)) finishSession();
@@ -393,7 +397,7 @@ function tick() {
   // doesn't count). Never while paused on a miss.
   if (rem <= 0 && !paused) {
     toast('Time’s up');
-    finishSession();
+    finishSession(true);
   }
 }
 
@@ -419,7 +423,46 @@ function renderWhat(step, run) {
     <span class="tag">${cat.label}</span>
     ${isReview ? '<span class="tag rv">Review</span>' : `<span class="tag lvl" style="--c:${levelColor(lvl)}">${LEVEL_LABELS[lvl]}</span>`}
     <span class="stepper" title="your moves in this puzzle">${steps}</span>
-    <span class="rating">★ ${run.rating}</span>`;
+    <span class="rating">★ ${run.rating}</span>
+    <span class="peek"><button id="peekBack" title="Back: the position before the opponent’s last move (←)">◀</button><button id="peekFwd" title="Forward: play the opponent’s move again (→)">▶</button></span>`;
+  updatePeek();
+}
+
+// ◀ / ▶ while solving: look at the position before the opponent's last move
+// (the setup move, or their reply mid-puzzle) and come back. Nothing can be
+// played from the earlier position.
+function canPeek() {
+  return !!S.run && S.run.status === 'playing' && !S.busy && !!S.peekFen && !app.querySelector('.promo');
+}
+
+function updatePeek() {
+  const back = app.querySelector('#peekBack');
+  const fwd = app.querySelector('#peekFwd');
+  if (!back || !fwd) return;
+  back.disabled = !canPeek() || S.peeking;
+  fwd.disabled = !S.peeking;
+}
+
+function peek(back) {
+  if (back) {
+    if (!canPeek() || S.peeking) return;
+    S.peeking = true;
+    S.cg.setAutoShapes([]);
+    S.cg.set({
+      fen: S.peekFen,
+      turnColor: S.run.color === 'white' ? 'black' : 'white',
+      lastMove: undefined,
+      check: false,
+      movable: { color: undefined, dests: new Map() },
+    });
+    setStatus(`<span class="turn ${S.run.color === 'white' ? 'black' : 'white'}"></span><div class="msg">Before the opponent’s move<small>Tap ▶ (or →) to play it again and carry on.</small></div>`);
+  } else {
+    if (!S.peeking) return;
+    S.peeking = false;
+    syncBoard(true);
+    moveStatus();
+  }
+  updatePeek();
 }
 
 function setStatus(html, kind = '') {
@@ -508,6 +551,8 @@ async function loadNext() {
     }
     if (!S.session) return; // ended while loading
     S.step = step;
+    S.peeking = false;
+    S.peekFen = null;
     S.run = new PuzzleRun(data);
     app.querySelector('#loading').style.display = 'none';
     renderWhat(step, S.run);
@@ -525,10 +570,12 @@ async function loadNext() {
     await sleep(before ? 450 : 50);
     syncBoard(true);
     moveStatus();
+    S.peekFen = before;
     S.t0 = Date.now();
     if (DEBUG) window.__tl = { run, S, move: (o, d, p) => onUserMove(o, d, undefined, p) };
   } finally {
     S.busy = false;
+    updatePeek();
   }
 }
 
@@ -572,7 +619,7 @@ function flash(kind) {
 
 async function onUserMove(orig, dest, _meta, promoArg) {
   const run = S.run;
-  if (!run || run.status !== 'playing') return;
+  if (!run || run.status !== 'playing' || S.peeking) return;
   let promo = promoArg;
   if (run.isPromotion(orig, dest) && !promo) {
     promo = await pickPromotion(app.querySelector('#bw'), run.color);
@@ -596,6 +643,7 @@ async function onUserMove(orig, dest, _meta, promoArg) {
   if (res.result === 'wrong') {
     const playedSan = run.sanOf(played);
     S.cg.set({ movable: { color: undefined, dests: new Map() } });
+    updatePeek();
     // Stop the clock: studying the miss (solution, analysis) is free, until Next.
     S.session = pauseClock(S.session, Date.now());
     tick();
@@ -624,8 +672,10 @@ async function onUserMove(orig, dest, _meta, promoArg) {
     renderWhat(S.step, run);
     setStatus(`<span class="turn ${run.color}"></span><div class="msg">✓ ${esc(res.san)} — good<small>Opponent replies…</small></div>`, 'ok');
     await sleep(380);
+    S.peekFen = res.fenAfterMove; // ◀ now undoes the opponent's reply
     syncBoard(true);
     moveStatus();
+    updatePeek();
     return;
   }
   // solved
@@ -705,9 +755,31 @@ function syncToLichess(angle, id, win) {
 
 // ---------------------------------------------------------------- summary
 
-function finishSession() {
+/**
+ * The puzzle on the board when the session ended, if it wasn't finished. It
+ * doesn't count (no ladder change, not in the score), but it is kept with the
+ * summary so it can be analysed - it was probably a hard one.
+ */
+function unfinishedEntry() {
+  const run = S.run;
+  const step = S.step;
+  if (!run || !step || run.status !== 'playing') return null;
+  return { puzzleId: run.id, category: step.category, review: step.kind === 'review', solved: false, unfinished: true,
+    rating: run.rating, level: S.state.cats[step.category].level, change: 0, data: compactPuzzle(run.data), wrong: null };
+}
+
+function finishSession(timeUp = false) {
   stopTimer();
   const sess = S.session && resumeClock(S.session, Date.now());
+  const unfinished = sess && sess.results.length ? unfinishedEntry() : null;
+  if (unfinished) {
+    sess.unfinished = unfinished;
+    // Cut off by the clock: it comes back as a review, like a miss would.
+    if (timeUp && !unfinished.review) {
+      S.state.reviews = scheduleMiss(S.state.reviews, { id: unfinished.puzzleId, category: unfinished.category }, Date.now());
+      unfinished.queued = true;
+    }
+  }
   S.session = null;
   S.run = null;
   store.saveActive(null);
@@ -742,6 +814,15 @@ function renderSummary(sess, sum) {
     const arrow = d > 0 ? `<span class="up">▲ ${LEVEL_LABELS[b.to]}</span>` : d < 0 ? `<span class="down">▼ ${LEVEL_LABELS[b.to]}</span>` : `<span style="color:var(--muted)">${LEVEL_LABELS[b.to]}</span>`;
     return `<tr><td>${c.label}</td><td class="r">${b.attempts ? `${b.solved}/${b.attempts}` : '–'}</td><td class="r">${arrow}</td></tr>`;
   }).join('');
+  const un = sess.unfinished;
+  const unTile = un ? `<button class="ptile un" data-i="u" title="Not finished — tap to analyse">
+      ${stairGlyph(CATEGORIES.findIndex((c) => c.key === un.category) + 1, 'un', `Unfinished ${categoryByKey(un.category).label}`)}<b>⏱</b><span>${categoryByKey(un.category).label}</span><small>★ ${un.rating ?? ''}</small></button>` : '';
+  const unCard = un ? `<section class="card unfinished">
+      <h2>Not finished</h2>
+      <p class="sub">The puzzle on the board when ${un.queued ? 'the clock ran out' : 'you ended the session'}. It doesn’t count${un.queued ? ', and it’s in your review queue for tomorrow' : ''}.</p>
+      <button class="mistake un" data-i="u"><b>⏱</b><div><span>${categoryByKey(un.category).label}${un.review ? ' · review' : ''} · ★ ${un.rating ?? ''}</span>
+        <small>Open it on the analysis board to finish it or see the solution.</small></div><em>Analyse ›</em></button>
+    </section>` : '';
   const tiles = sess.results.map((r, i) => `<button class="ptile ${r.solved ? 'ok' : 'no'}" data-i="${i}" title="${r.solved ? 'Solved' : 'Missed'} — tap to analyse">
       ${resultGlyph(r)}<b>${r.solved ? '✓' : '✗'}</b><span>${categoryByKey(r.category).label}${r.review ? ' · review' : ''}</span><small>★ ${r.rating ?? ''}</small></button>`).join('');
   const missedList = sess.results.map((r, i) => ({ r, i })).filter(({ r }) => !r.solved);
@@ -765,17 +846,18 @@ function renderSummary(sess, sum) {
       ${missedList.map(({ r, i }) => `<button class="mistake" data-i="${i}"><b>✗</b><div><span>${categoryByKey(r.category).label}${r.review ? ' · review' : ''} · ★ ${r.rating ?? ''}</span>
         <small>${missText(r)}</small></div><em>Analyse ›</em></button>`).join('')}
     </section>` : `<section class="card"><h2>Your mistakes</h2><p class="sub">Clean sheet — nothing to review.</p></section>`}
+    ${unCard}
     <section class="card">
       <h2>All puzzles</h2>
-      <div class="legend2"><span><i class="sw b-solved"></i>solved</span><span><i class="sw b-missed"></i>missed</span><span class="muted">tap any to analyse</span></div>
-      <div class="ptiles">${tiles}</div>
+      <div class="legend2"><span><i class="sw b-solved"></i>solved</span><span><i class="sw b-missed"></i>missed</span>${un ? '<span><i class="sw b-un"></i>not finished</span>' : ''}<span class="muted">tap any to analyse</span></div>
+      <div class="ptiles">${tiles}${unTile}</div>
     </section>
     <button class="go" id="home">Done</button>
     <button class="secondary" id="toStats">📊 Stats &amp; blind spots</button>`;
   app.querySelector('#home').addEventListener('click', renderHome);
   app.querySelector('#toStats').addEventListener('click', openInsights);
   app.querySelectorAll('[data-i]').forEach((b) => b.addEventListener('click', () => {
-    const r = sess.results[+b.dataset.i];
+    const r = b.dataset.i === 'u' ? sess.unfinished : sess.results[+b.dataset.i];
     if (r.data) {
       const ax = openAnalysis(r);
       if (DEBUG) window.__ax = ax.api;
@@ -785,6 +867,14 @@ function renderSummary(sess, sum) {
 }
 
 // ---------------------------------------------------------------- boot
+
+// ← / → on the puzzle screen step back before the opponent's move and forward
+// again (the analysis board, when open, has its own keys).
+document.addEventListener('keydown', (e) => {
+  if (!S.session || !S.run || document.querySelector('.overlay') || e.target.closest?.('input, textarea')) return;
+  if (e.key === 'ArrowLeft') peek(true);
+  else if (e.key === 'ArrowRight') peek(false);
+});
 
 async function boot() {
   await finishLoginIfReturning();

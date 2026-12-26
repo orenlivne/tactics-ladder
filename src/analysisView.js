@@ -39,6 +39,10 @@ export function openAnalysis(entry, { onClose, engine = sharedEngine() } = {}) {
   const { tree, start, wrongId, wrongParent } = puzzleTree(p, entry.wrong);
   const solverColor = p.fen.split(' ')[1] === 'w' ? 'white' : 'black';
   let cur = start;
+  // One step left of the start: the position before the opponent's last move
+  // (not a tree node - nothing can be played from it).
+  const canStepBefore = !!(p.fenBefore && p.lastMove);
+  let before = false;
   let orientation = solverColor;
   let engineOn = localStorage.getItem(ENGINE_KEY) !== '0';
   let ev = null; // latest engine update for the current position
@@ -50,7 +54,7 @@ export function openAnalysis(entry, { onClose, engine = sharedEngine() } = {}) {
   el.innerHTML = `
     <div class="sheet ax" role="dialog" aria-label="Puzzle analysis">
       <div class="sheet-head">
-        <span class="tag ${entry.solved ? 'okfill' : 'nofill'}">${entry.solved ? '✓ Solved' : '✗ Missed'}</span>
+        <span class="tag ${entry.solved ? 'okfill' : entry.unfinished ? 'unfill' : 'nofill'}">${entry.solved ? '✓ Solved' : entry.unfinished ? '⏱ Unfinished' : '✗ Missed'}</span>
         <span class="tag">${cat.label}</span>
         ${entry.review ? '<span class="tag rv">Review</span>' : Number.isInteger(entry.level) ? `<span class="tag lvl" style="--c:var(--l${entry.level})">${LEVEL_LABELS[entry.level]}</span>` : ''}
         <span class="rating">★ ${p.rating}</span>
@@ -70,7 +74,7 @@ export function openAnalysis(entry, { onClose, engine = sharedEngine() } = {}) {
       <div class="ax-note" id="axNote"></div>
       <div class="ax-ctl">
         <button class="btn" data-go="first" title="Start (Home / ↑)">⏮</button>
-        <button class="btn" data-go="prev" title="Back (←)">◀</button>
+        <button class="btn" data-go="prev" title="Back (←). From the start, one more step back shows the position before the opponent's move.">◀</button>
         <button class="btn" data-go="next" title="Forward (→)">▶</button>
         <button class="btn" data-go="last" title="End of line (End / ↓)">⏭</button>
         <button class="btn" data-go="flip" title="Flip board (f)">⇅</button>
@@ -113,6 +117,7 @@ export function openAnalysis(entry, { onClose, engine = sharedEngine() } = {}) {
   }
 
   function play(uci) {
+    if (before) return null;
     const next = tree.play(cur, uci);
     if (next) cur = next;
     render();
@@ -120,20 +125,52 @@ export function openAnalysis(entry, { onClose, engine = sharedEngine() } = {}) {
   }
 
   function go(where) {
-    if (where === 'first') cur = tree.root;
-    else if (where === 'prev') cur = tree.parent(cur) ?? cur;
-    else if (where === 'next') cur = tree.next(cur) ?? cur;
-    else if (where === 'last') cur = tree.lineEnd(cur);
-    else if (where === 'flip') {
+    if (where === 'flip') {
       orientation = orientation === 'white' ? 'black' : 'white';
       cg.set({ orientation });
       drawBar();
       return;
-    } else if (tree.get(where)) cur = where;
+    }
+    if (before) {
+      // at the "before" stop: ◀ stays, everything else moves into the line again
+      before = where === 'prev';
+      if (where === 'last') cur = tree.lineEnd(cur);
+      else if (tree.get(where)) cur = where;
+    } else if (where === 'first') cur = tree.root;
+    else if (where === 'prev') {
+      if (cur === tree.root) before = canStepBefore;
+      else cur = tree.parent(cur);
+    } else if (where === 'next') cur = tree.next(cur) ?? cur;
+    else if (where === 'last') cur = tree.lineEnd(cur);
+    else if (tree.get(where)) cur = where;
     render();
   }
 
+  function renderBefore() {
+    const opp = solverColor === 'white' ? 'black' : 'white';
+    const c = new Chess(p.fenBefore);
+    cg.set({
+      fen: p.fenBefore,
+      turnColor: opp,
+      lastMove: undefined,
+      check: c.inCheck() ? opp : false,
+      movable: { color: undefined, dests: new Map() },
+    });
+    let san = '';
+    try { san = c.move({ from: p.lastMove.slice(0, 2), to: p.lastMove.slice(2, 4), promotion: p.lastMove[4] }).san; } catch { /* keep blank */ }
+    el.querySelector('#axLichess').href = lichessAnalysisUrl(p.fenBefore, orientation);
+    el.querySelector('#axNote').innerHTML = `Before the opponent’s move${san ? ` <b>${esc(san)}</b>` : ''}<small>▶ plays it and takes you to the start of the puzzle.</small>`;
+    renderMoves();
+    engine.stop();
+    ev = null;
+    el.querySelector('#axDepth').textContent = '';
+    el.querySelector('#axLines').innerHTML = '';
+    drawBar();
+    cg.setAutoShapes([{ orig: p.lastMove.slice(0, 2), dest: p.lastMove.slice(2, 4), brush: 'engine2' }]);
+  }
+
   function render() {
+    if (before) return renderBefore();
     const node = tree.get(cur);
     const c = new Chess(node.fen);
     const turn = c.turn() === 'w' ? 'white' : 'black';
@@ -247,7 +284,7 @@ export function openAnalysis(entry, { onClose, engine = sharedEngine() } = {}) {
       if (x.t === 'open') return '<span class="paren">(</span>';
       if (x.t === 'close') return '<span class="paren">)</span>';
       const mine = tree.mover(x.id) === solverColor[0];
-      const cls = ['mv', x.kind === 'wrong' ? 'bad' : x.kind === 'solution' ? (mine ? 'you' : 'opp') : 'user', x.depth ? 'var' : '', x.id === cur ? 'on' : ''].join(' ');
+      const cls = ['mv', x.kind === 'wrong' ? 'bad' : x.kind === 'solution' ? (mine ? 'you' : 'opp') : 'user', x.depth ? 'var' : '', x.id === cur && !before ? 'on' : ''].join(' ');
       return `<button class="${cls}" data-node="${x.id}">${x.label ? `<i>${x.label}</i>` : ''}${x.kind === 'wrong' ? '✗ ' : ''}${esc(x.san)}</button>`;
     }).join('') || '<span class="muted">No moves yet.</span>';
     box.querySelector('.mv.on')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
@@ -258,7 +295,7 @@ export function openAnalysis(entry, { onClose, engine = sharedEngine() } = {}) {
     const mv = e.target.closest('[data-node]');
     if (mv) return go(mv.dataset.node);
     const pv = e.target.closest('[data-line]');
-    if (pv && ev?.lines) {
+    if (pv && ev?.lines && !before) {
       const line = ev.lines[+pv.dataset.line];
       if (!line) return undefined;
       cur = tree.playLine(cur, line.pv.slice(0, +pv.dataset.k + 1));
@@ -307,6 +344,7 @@ export function openAnalysis(entry, { onClose, engine = sharedEngine() } = {}) {
   const api = {
     tree,
     at: () => cur,
+    before: () => before,
     node: () => tree.get(cur),
     go,
     play,

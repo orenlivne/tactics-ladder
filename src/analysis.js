@@ -2,13 +2,16 @@
 // (if any) and links to Lichess for engine analysis. Pure, no DOM.
 
 import { Chess } from 'chess.js';
-import { parseUci } from './puzzle.js';
+import { parseUci, puzzleStart, fenBeforeSetup } from './puzzle.js';
 
 /** The part of a Lichess puzzle object worth keeping with a session result. */
 export function compactPuzzle(data) {
   const p = data.puzzle;
-  const out = { id: p.id, rating: p.rating, themes: p.themes || [], fen: p.fen, lastMove: p.lastMove || null, solution: p.solution };
-  if (p.fenBefore) out.fenBefore = p.fenBefore;
+  // API puzzles carry the game PGN instead of fen / lastMove / fenBefore.
+  const start = puzzleStart(data);
+  const out = { id: p.id, rating: p.rating, themes: p.themes || [], fen: start.fen, lastMove: start.lastMove, solution: p.solution };
+  const before = fenBeforeSetup(data);
+  if (before) out.fenBefore = before; // lets the analysis board step back before the opponent's move
   return out;
 }
 

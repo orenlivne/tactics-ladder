@@ -28,6 +28,23 @@ export function puzzleStart(data) {
   return { fen: chess.fen(), lastMove: last ? moveUci(last) : null };
 }
 
+/**
+ * Position just before the opponent's setup move: puzzle.fenBefore (offline
+ * pool) or replayed from the game PGN (Lichess API). null if unknown.
+ */
+export function fenBeforeSetup(data) {
+  if (data.puzzle.fenBefore) return data.puzzle.fenBefore;
+  const pgn = (data.game && data.game.pgn || '').trim();
+  if (!pgn) return null;
+  const c = new Chess();
+  try {
+    for (const san of pgn.split(/\s+/).slice(0, -1)) c.move(san);
+  } catch {
+    return null;
+  }
+  return c.fen();
+}
+
 export class PuzzleRun {
   constructor(data) {
     this.data = data;
@@ -50,17 +67,7 @@ export class PuzzleRun {
 
   /** Position just before the opponent's setup move (for the intro animation). */
   fenBeforeSetup() {
-    if (this.data.puzzle.fenBefore) return this.data.puzzle.fenBefore;
-    const pgn = (this.data.game && this.data.game.pgn || '').trim();
-    if (!pgn) return null;
-    const moves = pgn.split(/\s+/);
-    const c = new Chess();
-    try {
-      for (const san of moves.slice(0, -1)) c.move(san);
-    } catch {
-      return null;
-    }
-    return c.fen();
+    return fenBeforeSetup(this.data);
   }
 
   /** Square of the side-to-move's king if it is in check (for highlighting). */

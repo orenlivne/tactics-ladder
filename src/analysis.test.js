@@ -8,8 +8,23 @@ const fx = (n) => JSON.parse(readFileSync(new URL(`./fixtures/${n}.json`, import
 
 test('compactPuzzle keeps what analysis needs', () => {
   const c = compactPuzzle(fx('long'));
-  assert.deepEqual(Object.keys(c).sort(), ['fen', 'id', 'lastMove', 'rating', 'solution', 'themes']);
+  assert.deepEqual(Object.keys(c).sort(), ['fen', 'fenBefore', 'id', 'lastMove', 'rating', 'solution', 'themes']);
   assert.equal(compactPuzzle({ puzzle: { ...fx('long').puzzle, fenBefore: 'X' } }).fenBefore, 'X');
+});
+
+test('compactPuzzle keeps the position before the opponent\'s move (for stepping back)', () => {
+  for (const n of ['oneMove', 'short', 'long', 'veryLong']) {
+    const c = compactPuzzle(fx(n));
+    // playing lastMove from fenBefore gives the puzzle position
+    const run = new PuzzleRun(fx(n));
+    assert.equal(c.fenBefore, run.fenBeforeSetup(), n);
+    assert.equal(c.fen, run.fen(), n);
+    assert.notEqual(c.fenBefore.split(' ')[1], c.fen.split(' ')[1], 'other side to move');
+    assert.equal(c.lastMove.length >= 4, true);
+  }
+  // no PGN and no fenBefore: nothing to step back to
+  const bare = compactPuzzle({ puzzle: { ...fx('long').puzzle }, game: { pgn: '' } });
+  assert.equal('fenBefore' in bare, false);
 });
 
 test('buildLine walks the solution, marking your moves and the opponent replies', () => {

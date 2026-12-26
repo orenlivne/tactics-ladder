@@ -16,9 +16,8 @@ Rebuild the pool with `zstd -dc lichess_db_puzzle.csv.zst | python3 scripts/buil
 1. Pick how long you have: **Short 5 min**, **Medium 12 min**, **Long 25 min**, or any length from 3 to 60 minutes.
 2. Any **missed puzzles that are due for review** come first. You get up to 1 review per 5 minutes of session, at most 4.
 3. Then the session goes up the puzzle lengths Lichess offers on its [themes page](https://lichess.org/training/themes):
-   **1 move → 2 moves → 3 moves → 4+ moves** (`oneMove`, `short`, `long`, `veryLong`).
-   Longer puzzles get more of the clock (weights 1 : 1.25 : 1.5 : 1.75). If time gets short, the session moves on early so that you always reach the long puzzles.
-4. When the clock runs out you finish the puzzle you're on and get a summary. Your mistakes are listed first ("You played Qb8 · best was Nh3#"), followed by colour-coded tiles for every puzzle (blue = solved, red = missed).
+   **1 move → 2 moves → 3 moves → 4+ moves** (`oneMove`, `short`, `long`, `veryLong`), with the puzzle counts in the ratio **1 : 3 : 2 : 2**. That is a short warm-up of 1-movers, the biggest block on 2-movers, then 3 and 4+ (a 25-minute session is about 3 · 9 · 6 · 5). If time gets short, every later block shrinks evenly so that you always reach the long puzzles. An untimed session goes 1, 2, 2, 3, 4+, 2, 3, 4+ and round again.
+4. When the clock runs out the session stops and you get a summary. The puzzle that was on the board doesn't count, but it is shown under **Not finished** (and goes into the review queue) so you can open it on the analysis board. Your mistakes are listed first ("You played Qb8 · best was Nh3#"), followed by colour-coded tiles for every puzzle (blue = solved, red = missed).
 
 ## Analysis
 
@@ -27,6 +26,7 @@ Right after a miss, the verdict under the board shows Stockfish's score for your
 * **Stockfish 19** runs on your device (WASM, lite network, single-threaded, about 1.9 MB, cached for offline use). It shows an eval bar, the current evaluation and its **top three lines**, analysed live to depth 20. Tap any move in a line to play the line up to that move. The top two moves are drawn as arrows. A switch turns the engine off, and the app remembers your choice.
 * **The board is yours to play on.** Any legal move, by tap-tap or drag, is added as a variation, the way the Lichess analysis board does it. Promotions ask which piece you want.
 * **The move tree:** the puzzle's solution is the main line, your wrong move (✗) is a variation where you played it, and your explorations are variations too, shown in brackets. Tap any move to jump to it, and use *Delete this variation* to clean up.
+* **Before the opponent's move:** from the start of the puzzle, ◀ goes one more step back to the position before the opponent's last move, and ▶ plays it again. The same ◀ ▶ buttons (and the ← → keys) are on the puzzle screen while you solve; mid-puzzle they undo the opponent's latest reply.
 * **Navigation:** ⏮ ◀ ▶ ⏭ and ⇅ (flip), or the keys ← → (back and forward), ↑ / Home (start), ↓ / End (end of the line) and f (flip). Esc closes the board.
 * It opens at the position where you went wrong, with your move as a red arrow and the best move as a blue one.
 * Small links to the puzzle on Lichess and to the current position on Lichess are still there if you want them.

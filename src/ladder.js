@@ -12,18 +12,19 @@
 // it spent most of its time 300 below your rating - too easy.)
 //
 // A session is a time budget. It walks the lengths in order 1 -> 2 -> 3 -> 4+
-// and aims for the same number of puzzles of each length (so a 25-minute
-// session is about 6 of each, not a pile of one kind). Time left after the
-// 4+ block goes round the lengths again, shortest first.
+// with the puzzle counts in the ratio 1 : 3 : 2 : 2 (each length's `share`):
+// a short warm-up of 1-movers, the biggest block on 2-movers, then 3 and 4+.
+// (Equal counts gave too many 1-movers, which are easy at any rating.) Time
+// left after the 4+ block tops the lengths up in the same ratio.
 
 export const LEVELS = ['easiest', 'easier', 'normal', 'harder', 'hardest'];
 export const LEVEL_LABELS = ['Easiest', 'Easier', 'Normal', 'Harder', 'Hardest'];
 
 export const CATEGORIES = [
-  { key: 'oneMove', label: '1 move', defaultSec: 20, weight: 1.0 },
-  { key: 'short', label: '2 moves', defaultSec: 45, weight: 1.25 },
-  { key: 'long', label: '3 moves', defaultSec: 75, weight: 1.5 },
-  { key: 'veryLong', label: '4+ moves', defaultSec: 110, weight: 1.75 },
+  { key: 'oneMove', label: '1 move', defaultSec: 20, weight: 1.0, share: 1 },
+  { key: 'short', label: '2 moves', defaultSec: 45, weight: 1.25, share: 3 },
+  { key: 'long', label: '3 moves', defaultSec: 75, weight: 1.5, share: 2 },
+  { key: 'veryLong', label: '4+ moves', defaultSec: 110, weight: 1.75, share: 2 },
 ];
 
 export const PROMOTE_STREAK = 2; // solves in a row needed to go up a level
@@ -46,6 +47,9 @@ export const TIME_PRESETS = [
 export function isUntimed(session) {
   return !(session.budgetSec > 0);
 }
+
+/** Untimed order of lengths (indices into CATEGORIES): same 1 : 3 : 2 : 2 mix, rising. */
+export const UNTIMED_CYCLE = [0, 1, 1, 2, 3, 1, 2, 3];
 
 /** Reviews served first in an untimed session (it may be only a few puzzles). */
 export const UNTIMED_REVIEWS = 2;
@@ -202,46 +206,55 @@ export function nextStep(session, state, now) {
     return { kind: 'new', catIndex, category, level, difficulty: LEVELS[level] };
   };
 
-  // Block phase: stay on a length until it has its share. The share is the
-  // count n that lets this length and every longer one get n puzzles in the
-  // time left (counting the ones of this length already done), so a slow
-  // start shrinks all later blocks evenly instead of starving the last one.
+  // Block phase: stay on a length until it has its share. With n "rounds"
+  // fitting in the time left (one round = share(j) puzzles of this length and
+  // of every longer one), this length's target is share * n, counting the ones
+  // already done - so a slow start shrinks all later blocks evenly instead of
+  // starving the last one.
+  const share = (j) => CATEGORIES[j].share;
   let i = session.catIndex || 0;
   while (i < last) {
     let sum = 0;
-    for (let j = i; j <= last; j++) sum += est(j);
-    const target = Math.max(1, Math.round((remaining + attempts(i) * est(i)) / sum));
+    for (let j = i; j <= last; j++) sum += share(j) * est(j);
+    const target = Math.max(1, Math.round((share(i) * (remaining + attempts(i) * est(i))) / sum));
     if (attempts(i) >= target) i++;
     else break;
   }
   if (i < last) return pick(i);
 
-  // 4+ block: catch up with the shorter lengths (at least one - you always
-  // get to see a 4+ mover), while one still fits.
+  // 4+ block: catch up with the shorter lengths, in proportion (at least one
+  // - you always get to see a 4+ mover), while one still fits.
+  const done = (j) => attempts(j) / share(j);
   let fewest = Infinity;
-  for (let j = 0; j < last; j++) fewest = Math.min(fewest, attempts(j));
+  for (let j = 0; j < last; j++) fewest = Math.min(fewest, done(j));
   const fits = (j) => remaining >= 0.4 * est(j);
-  if (attempts(last) === 0 || (attempts(last) < fewest && fits(last))) return pick(last);
+  if (attempts(last) === 0 || (done(last) < fewest && fits(last))) return pick(last);
 
-  // Spare time: go round again - the length with the fewest puzzles so far
-  // (shortest first on ties) that still fits.
+  // Spare time: top up the length furthest behind its share (shortest first
+  // on ties) that still fits.
+  // 1-movers are a warm-up, not filler: they only come round again when they
+  // are no further along than the other lengths (else the session ends a few
+  // seconds early instead).
   let best = -1;
   for (let j = 0; j <= last; j++) {
-    if (fits(j) && (best < 0 || attempts(j) < attempts(best))) best = j;
+    if (fits(j) && (best < 0 || done(j) < done(best))) best = j;
+  }
+  if (best === 0) {
+    for (let j = 1; j <= last; j++) if (done(j) < done(0)) best = -1;
   }
   return best < 0 ? { kind: 'done', reason: 'time' } : pick(best, last);
 }
 
 /**
- * Untimed: due reviews first, then the lengths in turn (1, 2, 3, 4+, 1, ...),
- * so even three puzzles reach a 3-mover. Never 'done' - you end it.
+ * Untimed: due reviews first, then the lengths in the order of UNTIMED_CYCLE
+ * (1, 2, 2, 3, 4+, 2, 3, 4+, then again). Never 'done' - you end it.
  */
 function nextUntimed(session, state) {
   const results = session.results || [];
   const reviewsDone = results.filter((r) => r.review).length;
   const queue = session.reviewQueue || [];
   if (reviewsDone < queue.length) return { kind: 'review', ...queue[reviewsDone] };
-  const i = results.filter((r) => !r.review).length % CATEGORIES.length;
+  const i = UNTIMED_CYCLE[results.filter((r) => !r.review).length % UNTIMED_CYCLE.length];
   const category = CATEGORIES[i].key;
   const level = state.cats[category].level;
   return { kind: 'new', catIndex: i, category, level, difficulty: LEVELS[level] };
