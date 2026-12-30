@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { Chess } from 'chess.js';
-import { targetRating, decodeRow, pickRow, poolPuzzle, DIFF_OFFSET } from './pool.js';
+import { targetRating, decodeRow, pickRow, poolPuzzle, poolPuzzleNear, DIFF_OFFSET } from './pool.js';
 import { PuzzleRun, parseUci } from './puzzle.js';
 
 // A pool row built from a real API fixture: fenBefore = game minus last move.
@@ -85,3 +85,15 @@ for (const [angle, [lo, hi]] of Object.entries(ANGLES)) {
     }
   });
 }
+
+test('poolPuzzleNear serves a puzzle rated close to the target rating', async () => {
+  const { row } = rowFromFixture('short');
+  const rows = [900, 1300, 1640, 1700, 2100].map((rating, i) => [`q${i}`, row[1], row[2], rating, row[4]]);
+  const fetchImpl = async () => ({ ok: true, json: async () => ({ puzzles: rows }) });
+  const opts = { fetchImpl, base: 'near-test', rand: () => 0 };
+  // only one unseen row: the window widens until it finds it
+  const p = await poolPuzzleNear('near-test-angle', 1650, new Set(['q0', 'q1', 'q3', 'q4']), opts);
+  assert.equal(p.puzzle.id, 'q2');
+  assert.equal(p.puzzle.rating, 1640);
+  assert.equal(p.source, 'pool');
+});

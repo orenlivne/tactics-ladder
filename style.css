@@ -542,3 +542,25 @@ details[open] summary h2::after { content: " ▾"; }
 .mistake.un { background: rgba(91,100,116,.18); border-color: #5b6474; }
 .mistake.un > b { background: #5b6474; }
 .mistake.un em { color: var(--text); }
+
+/* ---------- depth x difficulty: home grid, session mini map, rating notes ---------- */
+.rungcol .name small { display: block; font-weight: 500; font-size: 11px; color: var(--muted); line-height: 1.2; }
+.rung.path { background: color-mix(in srgb, var(--c) 55%, #2b303b); color: #16181d; font-size: 9px; }
+.rung.start { background: var(--c); font-weight: 750; font-size: 10.5px; box-shadow: 0 0 0 2px rgba(255,255,255,.12); }
+.rungcol .meta b { color: var(--text); font-variant-numeric: tabular-nums; font-size: 13px; }
+.rungcol.axis .meta { text-align: right; font-size: 10.5px; }
+.mini { display: flex; gap: 2px; flex: none; }
+.mini span { display: flex; flex-direction: column-reverse; gap: 2px; }
+.mini i { width: 7px; height: 6px; border-radius: 1.5px; background: #2b303b; }
+.mini i.ok { background: var(--good); }
+.mini i.no { background: var(--bad); }
+.mini i.here { outline: 1.5px solid #fff; outline-offset: 0; background: var(--accent); }
+.mini i.here.ok, .mini i.here.no { background: var(--accent); }
+.rnote { font-weight: 500; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.tag.sm { font-size: 12px; padding: 2px 8px; }
+.what { flex-wrap: nowrap; gap: 6px; }
+.what .tag { white-space: nowrap; }
+.what .stepper { flex: none; }
+.what .rating { white-space: nowrap; }
+.rows td { white-space: nowrap; }
+@media (max-width: 420px) { .what .tag { font-size: 13px; padding: 4px 8px; } .what .stepper i { width: 12px; } .peek button { width: 30px; } .rows td { font-size: 13px; } }

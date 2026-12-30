@@ -33,14 +33,17 @@ Right after a miss, the verdict under the board shows Stockfish's score for your
 
 When you step quickly through positions, the engine stops the old search and waits for it to end, so you never see lines for the wrong position. Tests cover this with a scripted fake engine, and also with the real WASM build run under Node. On a Mac with Homebrew's `stockfish` installed, a test also checks that the WASM build agrees with the native engine on the fixture puzzles.
 
-## The ladder: five levels per length
+## The ladder: depth × difficulty
 
-Each length has its own level, using Lichess's five difficulties: *Easiest, Easier, Normal, Harder, Hardest*. When you're logged in these are relative to your Lichess puzzle rating (roughly −600 … +600); logged out, they're relative to 1500.
+There are two axes. **Depth** is the puzzle length (1, 2, 3, 4+ moves). **Difficulty** is five levels around your rating for that length: *Easiest, Easier, Normal, Harder, Hardest*, 150 points apart.
 
-* **Two solves in a row → up one level.**
-* **Two misses in a row → down one level.**
+**Your rating is kept in the app, one per length.** It starts from your Lichess puzzle rating (1500 logged out) and then moves after every puzzle you do here, Elo-style against the puzzle's Lichess rating: solving a puzzle rated above you gains a lot, missing one rated below you costs a lot. The step is 40 points at most for the first 20 puzzles of a length and 24 after that. *Normal* is that rating, so difficulty follows your results here whether or not they are also sent to Lichess. (The optional "Count results on Lichess" switch still sends them, but the app no longer depends on it.)
 
-Every length starts at *Normal*. This symmetric "2-up / 2-down" staircase settles where you solve about half the puzzles, which is your own rating, the difficulty Lichess itself serves. (The first version started at *Easier* and dropped a level on every miss; that settles near 71% and, with levels 300 points apart, spent most of its time 300 points below your rating, which was too easy. Ladders saved by that version are lifted to at least *Normal* once.) On the home screen, a dashed "best" rung marks the highest level you have reached when you are below it now. Your levels carry over from day to day, so you start each session where you left off.
+**Inside a session each length is a climb.** Every solve moves you up one level, every miss down one. A block of four or more puzzles starts at *Easier* and can climb to *Hardest*; when the time budget only allows a block of one to three puzzles it starts at *Normal*. Only when a length has had its share of puzzles does the session move on to the next one. The next session starts each climb again, from your updated rating.
+
+The home screen shows this as a grid: lengths across, levels up, with the session's climb for the chosen time coloured in and your rating under each column. During a session a small map next to the clock shows the same grid, green and red for what you have solved and missed, with the current puzzle outlined.
+
+When you are logged in the app asks the Lichess API for the nearest of its five difficulties and keeps the puzzle only if its rating is within 120 points of the target; otherwise the puzzle comes from the bundled pool, which can be picked by rating directly.
 
 ## Spaced repetition
 
@@ -100,7 +103,7 @@ npm run serve        # http://localhost:8765  (append ?debug to expose window.__
 
 | File | What |
 |---|---|
-| `src/ladder.js` | lengths/levels, staircase, time-budget scheduler, streaks (pure) |
+| `src/ladder.js` | lengths/levels, per-length rating, in-session climb, time-budget scheduler, streaks (pure) |
 | `src/review.js` | spaced-repetition queue (pure) |
 | `src/puzzle.js` | puzzle state machine on chess.js: move checking, alt-mates, promotion |
 | `src/lichess.js` | API calls and OAuth PKCE |

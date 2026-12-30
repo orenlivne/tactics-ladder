@@ -1,15 +1,20 @@
 // Adaptive ladder: the pure (DOM-free) training logic.
 //
-// Four puzzle lengths (Lichess themes) x five difficulty levels (Lichess
-// `difficulty` parameter, relative to your puzzle rating when logged in).
+// Two axes: depth (four puzzle lengths, Lichess themes) x difficulty (five
+// levels around your rating for that length).
 //
-// Within each length we run a "2-up / 2-down" staircase that persists across
-// days: two solves in a row at a level promote you one level, two misses in a
-// row demote you one level. It is symmetric, so it settles where you solve
-// about half - which is "Normal", your own Lichess puzzle rating, the
-// difficulty Lichess itself serves. (The first version was 2-up / 1-down from
-// "Easier": that settles near 71% success, and with levels 300 points apart
-// it spent most of its time 300 below your rating - too easy.)
+// Rating. Each length has its own estimated puzzle rating, kept here and
+// updated after every puzzle (Elo against the puzzle's Lichess rating). It
+// starts from your Lichess puzzle rating, then follows what you solve in this
+// app - so difficulty rises as you improve, whether or not your results are
+// also sent to Lichess. "Normal" is that rating; the other levels are 150
+// points apart (LEVEL_OFFSET).
+//
+// Climb. Inside a session, each length is a block that climbs: every solve
+// moves you up one level, every miss down one. A block starts at Easier when
+// it is long enough to climb through the levels (4+ puzzles) and at Normal
+// when the time budget only allows a few. Only when a block has had its
+// share of puzzles does the session move on to the next length.
 //
 // A session is a time budget. It walks the lengths in order 1 -> 2 -> 3 -> 4+
 // with the puzzle counts in the ratio 1 : 3 : 2 : 2 (each length's `share`):
@@ -27,10 +32,15 @@ export const CATEGORIES = [
   { key: 'veryLong', label: '4+ moves', defaultSec: 110, weight: 1.75, share: 2 },
 ];
 
-export const PROMOTE_STREAK = 2; // solves in a row needed to go up a level
-export const DEMOTE_MISSES = 2; // misses in a row needed to go down a level
-export const START_LEVEL = 2; // "normal": your own puzzle rating
-export const STATE_VERSION = 2;
+/** Puzzle rating targeted at each level, relative to your rating for that length. */
+export const LEVEL_OFFSET = [-300, -150, 0, 150, 300];
+export const START_LEVEL = 2; // "normal": your own rating for that length
+export const CLIMB_FROM = 1; // "easier": where a block long enough to climb starts
+export const CLIMB_MIN = 4; // puzzles a block needs to start from CLIMB_FROM
+export const DEFAULT_RATING = 1500;
+export const RATING_MIN = 400;
+export const RATING_MAX = 3000;
+export const STATE_VERSION = 3;
 export const MAX_LEVEL = LEVELS.length - 1;
 export const EST_ALPHA = 0.25; // EMA weight for per-length solve-time estimates
 const EST_MIN = 5;
@@ -61,7 +71,8 @@ export function categoryByKey(key) {
 }
 
 export function initialCatState(cat) {
-  return { level: START_LEVEL, streak: 0, misses: 0, estSec: cat.defaultSec, attempts: 0, solved: 0, best: START_LEVEL };
+  // rating null = not seeded yet (see ensureRatings); games = rated puzzles so far
+  return { level: START_LEVEL, rating: null, games: 0, estSec: cat.defaultSec, attempts: 0, solved: 0, best: START_LEVEL };
 }
 
 export function initialState() {
@@ -75,26 +86,29 @@ export function initialState() {
 
 /**
  * Fill in anything missing from a stored state (forward compatibility).
- * Version 1 states (2-up / 1-down from "Easier") ran too easy: on upgrade,
- * lengths sitting below Normal are lifted to Normal. Counts, best level,
- * history and reviews are kept.
+ * States from before version 3 had a persistent level per length instead of
+ * a rating: that level becomes a head start on the rating (150 points per
+ * level above or below Normal), applied when the rating is first seeded.
  */
 export function normalizeState(s) {
   const base = initialState();
   if (!s || typeof s !== 'object') return base;
-  const old = !(s.version >= 2);
+  const old = !(s.version >= 3);
   const cats = { ...base.cats };
   for (const c of CATEGORIES) {
     const stored = s.cats && s.cats[c.key];
     if (stored) {
       const merged = { ...cats[c.key], ...stored };
       merged.level = clampInt(merged.level, 0, MAX_LEVEL);
-      merged.misses = clampInt(merged.misses, 0, DEMOTE_MISSES - 1);
-      if (old && merged.level < START_LEVEL) {
-        merged.level = START_LEVEL;
-        merged.streak = 0;
-      }
       merged.best = Math.max(clampInt(merged.best ?? merged.level, 0, MAX_LEVEL), merged.level);
+      merged.rating = Number.isFinite(merged.rating) ? clampRating(merged.rating) : null;
+      merged.games = clampInt(merged.games, 0, 1e9);
+      if (old) {
+        merged.seed = LEVEL_OFFSET[merged.level];
+        merged.level = START_LEVEL;
+        delete merged.streak;
+        delete merged.misses;
+      }
       cats[c.key] = merged;
     }
   }
@@ -106,45 +120,92 @@ export function normalizeState(s) {
   };
 }
 
+function clampRating(r) {
+  return Math.min(RATING_MAX, Math.max(RATING_MIN, r));
+}
+
+/**
+ * Give every length without a rating its starting one: `base` (your Lichess
+ * puzzle rating, or 1500) plus any head start carried over from an older
+ * state. Lengths that already have a rating are left alone (unless
+ * reseedUnplayed, see below). Does not mutate.
+ */
+export function ensureRatings(state, base, { reseedUnplayed = false } = {}) {
+  const b = Number.isFinite(base) ? base : DEFAULT_RATING;
+  let changed = false;
+  const cats = {};
+  for (const [k, c] of Object.entries(state.cats)) {
+    // reseedUnplayed: a better base has arrived (you logged in) - lengths with
+    // no rated puzzle yet take it; lengths you have played keep their rating.
+    if (Number.isFinite(c.rating) && !(reseedUnplayed && !c.games)) {
+      cats[k] = c;
+      continue;
+    }
+    const { seed, ...rest } = c;
+    cats[k] = { ...rest, rating: clampRating(b + (Number.isFinite(seed) ? seed : 0)) };
+    changed = true;
+  }
+  return changed ? { ...state, cats } : state;
+}
+
+/** Chance of solving a puzzle rated `puzzleRating` at your `rating` (Elo). */
+export function expectedScore(rating, puzzleRating) {
+  return 1 / (1 + 10 ** ((puzzleRating - rating) / 400));
+}
+
+/** Rating step size: moves fast for the first 20 puzzles of a length, then settles. */
+export function kFactor(games) {
+  return (games || 0) < 20 ? 40 : 24;
+}
+
+/** Puzzle rating to serve for a length's state at a level. */
+export function targetRating(cat, level) {
+  const r = Number.isFinite(cat.rating) ? cat.rating : DEFAULT_RATING;
+  return Math.round(clampRating(r + LEVEL_OFFSET[level]));
+}
+
+/**
+ * The Lichess API only offers five difficulties, 300 points apart, relative
+ * to your Lichess rating. Nearest one to a target rating.
+ */
+export function nearestDifficulty(target, lichessRating) {
+  const steps = Math.round((target - lichessRating) / 300);
+  return LEVELS[Math.min(MAX_LEVEL, Math.max(0, steps + 2))];
+}
+
+/** Level a block of `count` puzzles starts at: room to climb if it is long enough. */
+export function startLevel(count) {
+  return count >= CLIMB_MIN ? CLIMB_FROM : START_LEVEL;
+}
+
 function clampInt(x, lo, hi) {
   const n = Number.isFinite(x) ? Math.round(x) : lo;
   return Math.min(hi, Math.max(lo, n));
 }
 
 /**
- * Staircase update for one length. Returns {cat, change} where change is
- * +1 (promoted), -1 (demoted) or 0. Does not mutate the input.
+ * Update one length after a puzzle. Returns {cat, change, delta}:
+ *   change = level move, +1 (solved) / -1 (missed), 0 at the top or bottom
+ *   delta  = rating change (0 if the puzzle's rating is unknown)
+ * Does not mutate the input.
  */
-export function applyResult(cat, solved, secs) {
+export function applyResult(cat, solved, secs, puzzleRating) {
   const next = { ...cat, attempts: cat.attempts + 1, solved: cat.solved + (solved ? 1 : 0) };
-  let change = 0;
-  if (solved) {
-    next.misses = 0;
-    next.streak = cat.streak + 1;
-    if (next.streak >= PROMOTE_STREAK) {
-      next.streak = 0;
-      if (cat.level < MAX_LEVEL) {
-        next.level = cat.level + 1;
-        change = 1;
-      }
-    }
-  } else {
-    next.streak = 0;
-    next.misses = (cat.misses || 0) + 1;
-    if (next.misses >= DEMOTE_MISSES) {
-      next.misses = 0;
-      if (cat.level > 0) {
-        next.level = cat.level - 1;
-        change = -1;
-      }
-    }
-  }
+  next.level = Math.min(MAX_LEVEL, Math.max(0, cat.level + (solved ? 1 : -1)));
+  const change = next.level - cat.level;
   next.best = Math.max(cat.best ?? cat.level, next.level);
+  let delta = 0;
+  if (Number.isFinite(puzzleRating) && Number.isFinite(cat.rating)) {
+    const r = clampRating(cat.rating + kFactor(cat.games) * ((solved ? 1 : 0) - expectedScore(cat.rating, puzzleRating)));
+    delta = r - cat.rating;
+    next.rating = r;
+    next.games = (cat.games || 0) + 1;
+  }
   if (Number.isFinite(secs) && secs > 0) {
     const est = (1 - EST_ALPHA) * cat.estSec + EST_ALPHA * secs;
     next.estSec = Math.min(EST_MAX, Math.max(EST_MIN, est));
   }
-  return { cat: next, change };
+  return { cat: next, change, delta };
 }
 
 // --- session clock -----------------------------------------------------------
@@ -200,26 +261,29 @@ export function nextStep(session, state, now) {
   const est = (i) => state.cats[CATEGORIES[i].key].estSec;
   const attempts = (i) => results.filter((r) => !r.review && r.category === CATEGORIES[i].key).length;
   const last = CATEGORIES.length - 1;
-  const pick = (i, catIndex = i) => {
-    const category = CATEGORIES[i].key;
-    const level = state.cats[category].level;
-    return { kind: 'new', catIndex, category, level, difficulty: LEVELS[level] };
-  };
-
-  // Block phase: stay on a length until it has its share. With n "rounds"
-  // fitting in the time left (one round = share(j) puzzles of this length and
-  // of every longer one), this length's target is share * n, counting the ones
-  // already done - so a slow start shrinks all later blocks evenly instead of
-  // starving the last one.
   const share = (j) => CATEGORIES[j].share;
-  let i = session.catIndex || 0;
-  while (i < last) {
+  // Puzzles length i can expect: with n "rounds" fitting in the time left (one
+  // round = share(j) puzzles of this length and of every longer one), share * n,
+  // counting the ones already done.
+  const blockTarget = (i) => {
     let sum = 0;
     for (let j = i; j <= last; j++) sum += share(j) * est(j);
-    const target = Math.max(1, Math.round((share(i) * (remaining + attempts(i) * est(i))) / sum));
-    if (attempts(i) >= target) i++;
-    else break;
-  }
+    return Math.max(1, Math.round((share(i) * (remaining + attempts(i) * est(i))) / sum));
+  };
+  const started = session.started || [];
+  // The first puzzle of a length in a session ("fresh") sets where its climb
+  // starts; after that the level is wherever your results have moved it.
+  const pick = (i, catIndex = i) => {
+    const category = CATEGORIES[i].key;
+    const fresh = !started.includes(category);
+    const level = fresh ? startLevel(blockTarget(i)) : state.cats[category].level;
+    return { kind: 'new', catIndex, category, level, difficulty: LEVELS[level], fresh };
+  };
+
+  // Block phase: stay on a length until it has its share (blockTarget) - so a
+  // slow start shrinks all later blocks evenly instead of starving the last one.
+  let i = session.catIndex || 0;
+  while (i < last && attempts(i) >= blockTarget(i)) i++;
   if (i < last) return pick(i);
 
   // 4+ block: catch up with the shorter lengths, in proportion (at least one
@@ -256,28 +320,57 @@ function nextUntimed(session, state) {
   if (reviewsDone < queue.length) return { kind: 'review', ...queue[reviewsDone] };
   const i = UNTIMED_CYCLE[results.filter((r) => !r.review).length % UNTIMED_CYCLE.length];
   const category = CATEGORIES[i].key;
-  const level = state.cats[category].level;
-  return { kind: 'new', catIndex: i, category, level, difficulty: LEVELS[level] };
+  // No budget to size the blocks: 1-movers start at Normal, the rest climb from Easier.
+  const fresh = !(session.started || []).includes(category);
+  const level = fresh ? (i === 0 ? START_LEVEL : CLIMB_FROM) : state.cats[category].level;
+  return { kind: 'new', catIndex: i, category, level, difficulty: LEVELS[level], fresh };
 }
 
 /**
- * Expected puzzles per length for the home-screen plan: run the scheduler on
- * a session where every puzzle takes exactly its current time estimate.
+ * Take a step from nextStep: remember the block (catIndex) and, for the first
+ * puzzle of a length in this session, put that length at the step's start
+ * level. Returns the new {session, state}; does not mutate.
  */
-export function planCounts(minutes, state) {
-  const session = { startedAt: 0, budgetSec: minutes * 60, catIndex: 0, results: [], reviewQueue: [] };
-  const n = CATEGORIES.map(() => 0);
+export function beginStep(session, state, step) {
+  if (step.kind !== 'new') return { session, state };
+  const s = { ...session, catIndex: step.catIndex ?? session.catIndex };
+  if (!step.fresh) return { session: s, state };
+  s.started = [...(session.started || []), step.category];
+  const cat = { ...state.cats[step.category], level: step.level };
+  return { session: s, state: { ...state, cats: { ...state.cats, [step.category]: cat } } };
+}
+
+/**
+ * The home-screen plan: run the scheduler on a session where you solve every
+ * puzzle in exactly its current time estimate. Returns, per length,
+ *   {count, start, levels}: puzzles, the level the block starts at, and the
+ *   levels it passes through (the climb if nothing is missed).
+ */
+export function planSession(minutes, state) {
+  let session = { startedAt: 0, budgetSec: minutes * 60, catIndex: 0, results: [], reviewQueue: [] };
+  let st = state;
+  const plan = CATEGORIES.map(() => ({ count: 0, start: null, levels: [] }));
   let t = 0;
   for (let guard = 0; guard < 200; guard++) {
-    const step = nextStep(session, state, t);
+    const step = nextStep(session, st, t);
     if (step.kind !== 'new') break;
-    session.catIndex = step.catIndex;
-    const secs = state.cats[step.category].estSec;
-    session.results.push({ category: step.category, review: false, solved: true, secs });
-    n[CATEGORIES.findIndex((c) => c.key === step.category)]++;
+    ({ session, state: st } = beginStep(session, st, step));
+    const p = plan[CATEGORIES.findIndex((c) => c.key === step.category)];
+    p.count++;
+    if (p.start === null) p.start = step.level;
+    if (!p.levels.includes(step.level)) p.levels.push(step.level);
+    const secs = state.cats[step.category].estSec; // fixed pace: the plan, not a forecast of your speed
+    const cat = { ...applyResult(st.cats[step.category], true).cat, estSec: secs };
+    st = { ...st, cats: { ...st.cats, [step.category]: cat } };
+    session = { ...session, results: [...session.results, { category: step.category, review: false, solved: true, secs }] };
     t += secs * 1000;
   }
-  return n;
+  return plan;
+}
+
+/** Expected puzzles per length (see planSession). */
+export function planCounts(minutes, state) {
+  return planSession(minutes, state).map((p) => p.count);
 }
 
 /** Local calendar date (YYYY-MM-DD) for a timestamp. */
@@ -305,7 +398,7 @@ export function dayStreak(sessions, now) {
 }
 
 /** Summarise a finished session for the history list. */
-export function summarizeSession(session, levelsBefore, levelsAfter) {
+export function summarizeSession(session, levelsBefore, levelsAfter, ratingsBefore = null, ratingsAfter = null) {
   const res = session.results || [];
   const byCat = {};
   for (const c of CATEGORIES) {
@@ -316,6 +409,13 @@ export function summarizeSession(session, levelsBefore, levelsAfter) {
       from: levelsBefore[c.key],
       to: levelsAfter[c.key],
     };
+    // highest level you solved a puzzle at in this session, and the rating move
+    const peak = Math.max(-1, ...rs.filter((r) => r.solved && Number.isInteger(r.level)).map((r) => r.level));
+    if (peak >= 0) byCat[c.key].peak = peak;
+    if (ratingsBefore && ratingsAfter && Number.isFinite(ratingsBefore[c.key]) && Number.isFinite(ratingsAfter[c.key])) {
+      byCat[c.key].rFrom = Math.round(ratingsBefore[c.key]);
+      byCat[c.key].rTo = Math.round(ratingsAfter[c.key]);
+    }
   }
   const reviews = res.filter((r) => r.review);
   return {

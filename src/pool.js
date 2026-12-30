@@ -74,9 +74,15 @@ export async function loadPool(angle, fetchImpl = fetch, base = 'pool') {
   return cache.get(angle);
 }
 
-export async function poolPuzzle(angle, difficulty, baseRating, seen, opts = {}) {
+/** A pool puzzle of this length rated near `target`, preferring unseen ones. */
+export async function poolPuzzleNear(angle, target, seen, opts = {}) {
   const rows = await loadPool(angle, opts.fetchImpl, opts.base);
-  const row = pickRow(rows, targetRating(baseRating, difficulty), seen, opts.rand);
+  const row = pickRow(rows, target, seen, opts.rand);
   if (!row) throw new Error('no offline puzzle available');
   return decodeRow(row);
+}
+
+/** Same, by Lichess difficulty name relative to a base rating. */
+export function poolPuzzle(angle, difficulty, baseRating, seen, opts = {}) {
+  return poolPuzzleNear(angle, targetRating(baseRating, difficulty), seen, opts);
 }

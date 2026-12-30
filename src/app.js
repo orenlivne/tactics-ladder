@@ -4,7 +4,8 @@ import { Chessground } from 'chessground';
 import {
   CATEGORIES, LEVELS, LEVEL_LABELS, TIME_PRESETS, categoryByKey, isUntimed, planCounts,
   applyResult, nextStep, maxReviews, dayStreak, localDate, summarizeSession, initialState,
-  pauseClock, resumeClock, elapsedSec,
+  pauseClock, resumeClock, elapsedSec, ensureRatings, targetRating, nearestDifficulty, beginStep, planSession,
+  START_LEVEL, CLIMB_FROM, MAX_LEVEL,
 } from './ladder.js';
 import { scheduleMiss, recordReview, dueReviews } from './review.js';
 import { keepBoundsFresh } from './boardInput.js';
@@ -15,7 +16,7 @@ import { makeStore, memoryStorage } from './store.js';
 import { appRecord } from './history.js';
 import { classifyMiss } from './motifs.js';
 import { renderInsights } from './insightsView.js';
-import { poolPuzzle, loadPool, decodeRow } from './pool.js';
+import { poolPuzzleNear, loadPool, decodeRow } from './pool.js';
 import { compactPuzzle, buildLine, missShapes, MISS_BRUSHES } from './analysis.js';
 import { openAnalysis } from './analysisView.js';
 import { pickPromotion } from './promo.js';
@@ -59,8 +60,24 @@ const fmtClock = (sec) => {
 const levels = () => Object.fromEntries(CATEGORIES.map((c) => [c.key, S.state.cats[c.key].level]));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+const ratings = () => Object.fromEntries(CATEGORIES.map((c) => [c.key, S.state.cats[c.key].rating]));
+const fmtDelta = (d) => `${d >= 0 ? '+' : '−'}${Math.abs(Math.round(d))}`;
+
 function saveState() {
   store.saveState(S.state);
+}
+
+/**
+ * Every length needs a rating before it can serve puzzles: start from your
+ * Lichess puzzle rating (1500 logged out). `fresh` = the Lichess rating just
+ * became known (login), so lengths not played yet take it.
+ */
+function seedRatings(fresh = false) {
+  const next = ensureRatings(S.state, S.auth?.puzzleRating ?? undefined, { reseedUnplayed: fresh && !!S.auth?.puzzleRating });
+  if (next !== S.state) {
+    S.state = next;
+    saveState();
+  }
 }
 
 function toast(text, kind = '') {
@@ -110,6 +127,7 @@ async function finishLoginIfReturning() {
     const acct = await lichess.fetchAccount(token);
     S.auth = { token, username: acct.username, puzzleRating: acct.perfs?.puzzle?.rating ?? null };
     store.saveAuth(S.auth);
+    seedRatings(true);
     toast(`Logged in as ${acct.username}`, 'up');
   } catch (e) {
     toast(`Login failed: ${e.message}`, 'down');
@@ -143,25 +161,34 @@ async function logout() {
 
 // ---------------------------------------------------------------- home
 
-function ladderHtml() {
-  // Level names once, down the left side; one column of rungs per length.
-  const axis = `<div class="rungcol axis" aria-hidden="true"><div class="name">&nbsp;</div><div class="rungs">${
-    LEVEL_LABELS.map((l, i) => `<div class="rlabel" style="--c:${levelColor(i)}">${l}</div>`).join('')}</div><div class="meta">&nbsp;</div></div>`;
-  return axis + CATEGORIES.map((c) => {
+/** The climb per length for a session of this many minutes (0 = untimed). */
+function sessionPlan(minutes) {
+  if (minutes > 0) return planSession(minutes, S.state);
+  const up = (from) => Array.from({ length: MAX_LEVEL - from + 1 }, (_, k) => from + k);
+  return CATEGORIES.map((_, i) => ({ count: null, start: i ? CLIMB_FROM : START_LEVEL, levels: up(i ? CLIMB_FROM : START_LEVEL) }));
+}
+
+/**
+ * Depth across, difficulty up. Coloured rungs are this session's climb for
+ * each length if nothing is missed; the number under a column is your rating
+ * for that length ("Normal").
+ */
+function ladderHtml(minutes) {
+  const plan = sessionPlan(minutes);
+  const axis = `<div class="rungcol axis" aria-hidden="true"><div class="name">&nbsp;<small>&nbsp;</small></div><div class="rungs">${
+    LEVEL_LABELS.map((l, i) => `<div class="rlabel" style="--c:${levelColor(i)}">${l}</div>`).join('')}</div><div class="meta">rating</div></div>`;
+  return axis + CATEGORIES.map((c, ci) => {
     const st = S.state.cats[c.key];
+    const p = plan[ci];
     const rungs = LEVELS.map((_, l) => {
-      const cur = l === st.level;
-      const best = l === st.best && !cur;
-      const title = `${LEVEL_LABELS[l]}${cur ? ' — you are here' : best ? ' — the highest level you have reached' : ''}`;
-      return `<div class="rung ${cur ? 'cur' : l < st.level ? 'below' : ''}${best ? ' best' : ''}" style="--c:${levelColor(l)}" title="${title}">${cur ? 'You' : best ? 'best' : ''}</div>`;
+      const on = p.levels.includes(l);
+      const start = l === p.start;
+      const title = `${c.label}, ${LEVEL_LABELS[l]}: puzzles rated about ${targetRating(st, l)}${start ? ' — this session starts here' : on ? ' — on this session’s climb' : ''}`;
+      return `<div class="rung ${on ? 'path' : ''}${start ? ' start' : ''}" style="--c:${levelColor(l)}" title="${title}">${start ? 'start' : on ? '▲' : ''}</div>`;
     }).join('');
-    // Two dots: green = solves in a row (2 -> up), red = misses in a row (2 -> down).
-    const miss = st.misses || 0;
-    const pips = `<span class="pips" title="${miss ? `${miss} miss — one more in a row and you go down a level` : `${st.streak} of 2 solves in a row toward the next level`}">${
-      [0, 1].map((i) => `<i class="pip ${miss ? (i < miss ? 'miss' : '') : i < st.streak ? 'on' : ''}"></i>`).join('')}</span>`;
-    const acc = st.attempts ? `${Math.round((100 * st.solved) / st.attempts)}%` : '–';
-    return `<div class="rungcol"><div class="name">${c.label}</div><div class="rungs">${rungs}</div>
-      <div class="meta">${pips} ${acc}</div></div>`;
+    const acc = st.attempts ? `, ${Math.round((100 * st.solved) / st.attempts)}% solved all-time` : '';
+    return `<div class="rungcol"><div class="name">${c.label}<small>${p.count ? `× ${p.count}` : '&nbsp;'}</small></div><div class="rungs">${rungs}</div>
+      <div class="meta" title="Your estimated rating for ${c.label} puzzles${acc}"><b>${Math.round(st.rating)}</b></div></div>`;
   }).join('');
 }
 
@@ -203,7 +230,7 @@ function openInsights() {
     auth: S.auth,
     toast,
     onBack: renderHome,
-    reloadState: () => { S.state = store.loadState(); },
+    reloadState: () => { S.state = store.loadState(); seedRatings(); },
   });
 }
 
@@ -261,8 +288,8 @@ function renderHome() {
 
     <section class="card">
       <h2>Your ladder</h2>
-      <div class="ladder">${ladderHtml()}</div>
-      <div class="legend">2 solves in a row → up a level · 2 misses in a row → down. <b>Normal</b> = ${S.auth?.puzzleRating ? `your Lichess puzzle rating (${S.auth.puzzleRating})` : S.auth ? 'your Lichess puzzle rating' : 'a 1500 rating (log in to use yours)'}; levels are 300 points apart. Dots: solves (green) or misses (red) in a row.</div>
+      <div class="ladder" id="ladder">${ladderHtml(mins)}</div>
+      <div class="legend">Coloured rungs are this session’s climb: within each length a solve moves you up a level and a miss down, then on to the next length. <b>Normal</b> is your rating for that length (below), updated by what you solve here${S.auth ? '' : '; log in to start from your Lichess rating'}.</div>
     </section>
 
     <button class="statsbtn" id="stats"><span>📊</span><div><b>Stats &amp; blind spots</b><small>${statsTeaser()}</small></div><span class="chev">›</span></button>
@@ -292,6 +319,7 @@ function renderHome() {
     app.querySelector('#minsOut').textContent = minsLabel(m);
     app.querySelector('#start').textContent = startLabel(m);
     app.querySelector('#plan').textContent = planText(m);
+    app.querySelector('#ladder').innerHTML = ladderHtml(m);
   };
   app.querySelectorAll('.time[data-min]').forEach((b) => b.addEventListener('click', () => setMins(+b.dataset.min)));
   customBtn.addEventListener('click', () => setMins(+app.querySelector('#mins').value, true));
@@ -310,6 +338,7 @@ function renderHome() {
   app.querySelector('#reset').addEventListener('click', () => {
     if (confirm('Reset all levels, history and the review queue on this device?')) {
       S.state = initialState();
+      seedRatings();
       saveState();
       store.saveActive(null);
       renderHome();
@@ -324,7 +353,7 @@ function startSession(minutes) {
   const reviewQueue = dueReviews(S.state.reviews, now)
     .slice(0, maxReviews(minutes))
     .map(({ id, category }) => ({ id, category }));
-  S.session = { startedAt: now, budgetSec: minutes > 0 ? minutes * 60 : null, minutes, catIndex: 0, results: [], reviewQueue, levelsBefore: levels() };
+  S.session = { startedAt: now, budgetSec: minutes > 0 ? minutes * 60 : null, minutes, catIndex: 0, results: [], reviewQueue, started: [], levelsBefore: levels(), ratingsBefore: ratings() };
   store.saveActive(S.session);
   renderTrain();
   loadNext();
@@ -342,6 +371,7 @@ function renderTrain() {
       <div class="trainbar">
         <button class="endbtn" id="quit" title="End the session now">■ End</button>
         <div class="clock" id="clock">--:--</div>
+        <div class="mini" id="mini" title="Where you are: length across (1, 2, 3, 4+ moves), difficulty up"></div>
         <div class="dots" id="dots"></div>
       </div>
       <div class="what" id="what"></div>
@@ -405,6 +435,24 @@ function renderDots() {
   const el = app.querySelector('#dots');
   if (!el) return;
   el.innerHTML = S.session.results.map(resultGlyph).join('');
+  renderMini();
+}
+
+/**
+ * Mini map of the session on the two axes: a column per length, a row per
+ * level (hardest on top). Cells you have played are green / red by the latest
+ * result there; the outlined cell is the puzzle on the board.
+ */
+function renderMini() {
+  const el = app.querySelector('#mini');
+  if (!el || !S.session) return;
+  const last = new Map();
+  for (const r of S.session.results) if (!r.review && Number.isInteger(r.level)) last.set(`${r.category}:${r.level}`, r.solved);
+  const here = S.step?.kind === 'new' && S.run?.status === 'playing' ? `${S.step.category}:${S.step.level}` : null;
+  el.innerHTML = CATEGORIES.map((c) => `<span>${LEVELS.map((_, l) => {
+    const k = `${c.key}:${l}`;
+    return `<i class="${last.has(k) ? (last.get(k) ? 'ok' : 'no') : ''}${k === here ? ' here' : ''}"></i>`;
+  }).join('')}</span>`).join('');
 }
 
 /** Staircase marker: shape = length (one step per move), colour = solved/missed. */
@@ -417,7 +465,7 @@ function resultGlyph(r) {
 function renderWhat(step, run) {
   const cat = categoryByKey(step.category);
   const isReview = step.kind === 'review';
-  const lvl = S.state.cats[step.category].level;
+  const lvl = step.level ?? S.state.cats[step.category].level; // the level this puzzle was served at
   const steps = Array.from({ length: run.playerMoves }, (_, i) => `<i class="${i < Math.floor(run.ply / 2) ? 'done' : ''}"></i>`).join('');
   app.querySelector('#what').innerHTML = `
     <span class="tag">${cat.label}</span>
@@ -484,6 +532,7 @@ function moveStatus() {
 // use the bundled offline pool - the app never stalls on Lichess.
 const COOLDOWN_KEY = 'tactics-ladder:apiCooldown';
 const COOLDOWN_MS = 15 * 60 * 1000;
+const API_RATING_WINDOW = 120;
 
 function apiAvailable() {
   return !!S.auth && Date.now() > Number(storage.getItem(COOLDOWN_KEY) || 0);
@@ -510,18 +559,23 @@ async function fetchPuzzle(step) {
     }
   }
   const seen = seenIds();
-  if (apiAvailable()) {
+  // The puzzle rating to serve: your rating for this length, shifted by the level.
+  const target = targetRating(S.state.cats[step.category], step.level);
+  if (apiAvailable() && S.auth.puzzleRating) {
+    // Lichess only offers five difficulties around your Lichess rating: ask
+    // for the nearest and keep the puzzle only if it lands close to the target.
     try {
-      for (let i = 0; i < 3; i++) {
-        const data = await lichess.fetchNextPuzzle(step.category, step.difficulty, token);
-        if (!seen.has(data.puzzle.id)) return data;
+      const difficulty = nearestDifficulty(target, S.auth.puzzleRating);
+      for (let i = 0; i < 2; i++) {
+        const data = await lichess.fetchNextPuzzle(step.category, difficulty, token);
+        if (!seen.has(data.puzzle.id) && Math.abs(data.puzzle.rating - target) <= API_RATING_WINDOW) return data;
       }
     } catch (e) {
       console.warn('Lichess API unavailable, using offline puzzles', e);
       storage.setItem(COOLDOWN_KEY, String(Date.now() + COOLDOWN_MS));
     }
   }
-  return poolPuzzle(step.category, step.difficulty, S.auth?.puzzleRating || 1500, seen);
+  return poolPuzzleNear(step.category, target, seen);
 }
 
 async function loadNext() {
@@ -539,7 +593,11 @@ async function loadNext() {
       finishSession();
       return;
     }
-    S.session.catIndex = step.catIndex ?? S.session.catIndex;
+    ({ session: S.session, state: S.state } = beginStep(S.session, S.state, step));
+    if (step.fresh) {
+      saveState();
+      store.saveActive(S.session);
+    }
     app.querySelector('#loading').style.display = 'grid';
     let data;
     try {
@@ -556,6 +614,7 @@ async function loadNext() {
     S.run = new PuzzleRun(data);
     app.querySelector('#loading').style.display = 'none';
     renderWhat(step, S.run);
+    renderMini();
     const run = S.run;
     const before = run.fenBeforeSetup();
     S.cg.set({
@@ -658,7 +717,7 @@ async function onUserMove(orig, dest, _meta, promoArg) {
         <div class="vrow you"><i></i><span>You played${moveNo}</span><b>${esc(playedSan)}</b><em class="vev" id="evYou" title="Stockfish, for you"></em></div>
         <div class="vrow best"><i></i><span>Best</span><b>${esc(res.expectedSan)}</b><em class="vev" id="evBest" title="Stockfish, for you"></em></div>
       </div>
-      <div class="pausednote">⏸ Clock paused until you tap Next</div>
+      <div class="pausednote">⏸ Clock paused until you tap Next${ratingNote(S.session.results.at(-1), ' · ')}</div>
       <div class="btns"><button class="btn" id="analyse">Analyse</button><button class="btn" id="show">Solution</button><button class="btn primary" id="next">Next →</button></div>`, 'no');
     app.querySelector('#show').addEventListener('click', showSolution);
     app.querySelector('#analyse').addEventListener('click', () => analyseInSession(S.session.results.at(-1)));
@@ -684,10 +743,16 @@ async function onUserMove(orig, dest, _meta, promoArg) {
   flash('ok');
   recordResult(true);
   const timeUp = remainingSec() <= 0;
-  setStatus(`<div class="msg">✓ Solved<small>${run.solutionSan()}</small></div><button class="btn primary" id="next">${timeUp ? 'Finish' : 'Next →'}</button>`, 'ok');
+  setStatus(`<div class="msg">✓ Solved${ratingNote(S.session.results.at(-1), ' · ')}<small>${run.solutionSan()}</small></div><button class="btn primary" id="next">${timeUp ? 'Finish' : 'Next →'}</button>`, 'ok');
   app.querySelector('#next').addEventListener('click', () => loadNext());
   S.awaitingNext = true;
   setTimeout(() => { if (S.awaitingNext && S.run === run) loadNext(); }, 1100);
+}
+
+/** "2 moves rating 1652 (+11)" for a result that moved a rating, else ''. */
+function ratingNote(entry, lead = '') {
+  if (!entry || entry.review || !Number.isFinite(entry.ratingAfter)) return '';
+  return `${lead}<span class="rnote">${categoryByKey(entry.category).label} rating ${Math.round(entry.ratingAfter)} <b class="${entry.delta >= 0 ? 'up' : 'down'}">${fmtDelta(entry.delta)}</b></span>`;
 }
 
 /** Analysis during a session: only offered after a miss, when the clock is already paused. */
@@ -723,12 +788,12 @@ function recordResult(solved) {
     S.state.reviews = queue;
     if (graduated) toast('Review mastered — off the list', 'up');
   } else {
-    const { cat, change } = applyResult(S.state.cats[step.category], solved, secs);
+    const { cat, change, delta } = applyResult(S.state.cats[step.category], solved, secs, run.rating);
     S.state.cats[step.category] = cat;
     entry.change = change;
+    entry.delta = delta;
+    entry.ratingAfter = cat.rating;
     if (!solved) S.state.reviews = scheduleMiss(S.state.reviews, { id: run.id, category: step.category }, now);
-    if (change > 0) toast(`↑ ${categoryByKey(step.category).label}: ${LEVEL_LABELS[cat.level]}`, 'up');
-    if (change < 0) toast(`↓ ${categoryByKey(step.category).label}: ${LEVEL_LABELS[cat.level]}`, 'down');
     syncToLichess(step.category, run.id, solved);
   }
   try {
@@ -790,7 +855,7 @@ function finishSession(timeUp = false) {
     return;
   }
   const after = levels();
-  const sum = summarizeSession(sess, sess.levelsBefore || after, after);
+  const sum = summarizeSession(sess, sess.levelsBefore || after, after, sess.ratingsBefore, ratings());
   S.state.sessions.push(sum);
   saveState();
   renderSummary(sess, sum);
@@ -810,9 +875,10 @@ function renderSummary(sess, sum) {
   const mins = Math.round((Date.now() - sess.startedAt) / 60000);
   const rows = CATEGORIES.map((c) => {
     const b = sum.byCat[c.key];
-    const d = b.to - b.from;
-    const arrow = d > 0 ? `<span class="up">▲ ${LEVEL_LABELS[b.to]}</span>` : d < 0 ? `<span class="down">▼ ${LEVEL_LABELS[b.to]}</span>` : `<span style="color:var(--muted)">${LEVEL_LABELS[b.to]}</span>`;
-    return `<tr><td>${c.label}</td><td class="r">${b.attempts ? `${b.solved}/${b.attempts}` : '–'}</td><td class="r">${arrow}</td></tr>`;
+    const d = Number.isFinite(b.rTo) ? b.rTo - b.rFrom : 0;
+    const rating = !Number.isFinite(b.rTo) ? '' : `${b.rTo} ${d > 0 ? `<span class="up">▲ ${d}</span>` : d < 0 ? `<span class="down">▼ ${-d}</span>` : '<span style="color:var(--muted)">=</span>'}`;
+    const peak = Number.isInteger(b.peak) ? `<span class="tag lvl sm" style="--c:${levelColor(b.peak)}">${LEVEL_LABELS[b.peak]}</span>` : '<span style="color:var(--muted)">–</span>';
+    return `<tr><td>${c.label}</td><td class="r">${b.attempts ? `${b.solved}/${b.attempts}` : '–'}</td><td class="r">${b.attempts ? peak : ''}</td><td class="r">${rating}</td></tr>`;
   }).join('');
   const un = sess.unfinished;
   const unTile = un ? `<button class="ptile un" data-i="u" title="Not finished — tap to analyse">
@@ -838,7 +904,7 @@ function renderSummary(sess, sum) {
     </section>
     <section class="card">
       <h2>By length</h2>
-      <table class="rows">${rows}</table>
+      <table class="rows"><tr class="th"><td>Length</td><td class="r">Solved</td><td class="r">Top level</td><td class="r">Rating</td></tr>${rows}</table>
     </section>
     ${missedList.length ? `<section class="card misses">
       <h2>Your mistakes</h2>
@@ -878,8 +944,9 @@ document.addEventListener('keydown', (e) => {
 
 async function boot() {
   await finishLoginIfReturning();
+  seedRatings();
   renderHome();
-  if (S.auth) refreshAccount().then(() => { if (!S.session) renderHome(); });
+  if (S.auth) refreshAccount().then(() => { seedRatings(); if (!S.session) renderHome(); });
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !DEBUG) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
